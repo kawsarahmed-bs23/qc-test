@@ -28,7 +28,6 @@ test.describe('Session locked page with Identity sign-in (QC-1025)', { tag: ['@w
   test('SLOCK-01 signing in again through the Identity window clears the lock, keeps the page and does not lock it again', async ({
     hostIdentitySignInPage,
     sessionLockPage,
-    sessionKeepAlive,
     page,
     context,
   }) => {
@@ -45,7 +44,7 @@ test.describe('Session locked page with Identity sign-in (QC-1025)', { tag: ['@w
     await expect(page).toHaveURL(/#\/tickets$/);
     await sessionLockPage.watchForLock();
     await sessionLockPage.recheckOnFocus();
-    expect(await sessionKeepAlive.forceNext(), 'Identity knows the session the new sign-in made').toBe(200);
+    expect(await sessionLockPage.forceKeepAlive(), 'Identity knows the session the new sign-in made').toBe(200);
     await sessionLockPage.expectNotLockedSinceWatch();
     expect(await page.evaluate(() => !!localStorage.getItem('accessToken'))).toBe(true);
   });
@@ -108,7 +107,6 @@ test.describe('Session locked page with Identity sign-in (QC-1025)', { tag: ['@w
 
   test('SLOCK-05 an open page keeps the Identity session alive, and a session Identity already ended locks the page', async ({
     hostIdentitySignInPage,
-    sessionKeepAlive,
     sessionLockPage,
     page,
   }) => {
@@ -117,11 +115,11 @@ test.describe('Session locked page with Identity sign-in (QC-1025)', { tag: ['@w
     expect(liveIdentitySessionsOf(user)).toBeGreaterThanOrEqual(1);
 
     await sessionLockPage.watchForLock();
-    expect(await sessionKeepAlive.forceNext()).toBe(200);
+    expect(await sessionLockPage.forceKeepAlive()).toBe(200);
     await sessionLockPage.expectNotLockedSinceWatch();
 
     expect(endIdentitySessionsOf(user)).toBeGreaterThanOrEqual(1);
-    expect(await sessionKeepAlive.forceNext()).toBe(401);
+    expect(await sessionLockPage.forceKeepAlive()).toBe(401);
     await sessionLockPage.expectLocked('server');
   });
 });

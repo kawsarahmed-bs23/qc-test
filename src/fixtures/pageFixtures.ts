@@ -6,7 +6,7 @@ import { HostEnvironmentPage, HostFeaturesPage, HostFormPage, HostListPage, Host
 import { UserListPage } from '@pages/user-list.page';
 import { IdentityInvitePage } from '@pages/identity-invite.page';
 import { AppPasswordSignInPage, IdleWarningDialog, LockScreen, SessionStorageProbe, SessionTraffic } from '@pages/session-idle.page';
-import { HostIdentitySignInPage, SessionKeepAlive, SessionLockPage } from '@pages/session-lock.page';
+import { HostIdentitySignInPage, SessionLockPage } from '@pages/session-lock.page';
 import { HostSiteAddressPage } from '@pages/host-site-address.page';
 import { HostFaviconPage } from '@pages/host-favicon.page';
 import { JobDraftPage } from '@pages/job-draft.page';
@@ -108,7 +108,6 @@ type TestFixtures = {
   sessionTraffic: SessionTraffic;
   hostIdentitySignInPage: HostIdentitySignInPage;
   sessionLockPage: SessionLockPage;
-  sessionKeepAlive: SessionKeepAlive;
   jobDraftPage: JobDraftPage;
   hostFaviconPage: HostFaviconPage;
   hostSiteAddressPage: HostSiteAddressPage;
@@ -291,9 +290,6 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   },
   sessionLockPage: async ({ page }, use) => {
     await use(new SessionLockPage(page));
-  },
-  sessionKeepAlive: async ({ page }, use) => {
-    await use(new SessionKeepAlive(page));
   },
   hostSiteAddressPage: async ({ page }, use) => {
     await use(new HostSiteAddressPage(page));

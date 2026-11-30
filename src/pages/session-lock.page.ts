@@ -110,7 +110,8 @@ export class HostIdentitySignInPage extends BasePage {
   }
 }
 
-export class SessionLockPage {
+export class SessionLockPage extends BasePage {
+  protected readonly path = '/#/tickets';
   readonly overlay: Locator;
   readonly area: Locator;
   readonly title: Locator;
@@ -118,9 +119,10 @@ export class SessionLockPage {
   readonly identityButton: Locator;
   readonly waiting: Locator;
 
-  constructor(private readonly page: Page) {
+  constructor(page: Page) {
+    super(page);
     this.overlay = page.locator('app-lock-screen');
-    this.area = page.locator('.lock-screen-area');
+    this.area = page.getByRole('dialog', { name: 'Session locked' });
     this.title = page.locator('#lock-screen-title');
     this.message = page.locator('#lock-screen-message');
     this.identityButton = page.locator('#lock-screen-identity');
@@ -185,13 +187,9 @@ export class SessionLockPage {
   backgroundImage(): Promise<string> {
     return this.area.evaluate((area) => getComputedStyle(area).backgroundImage);
   }
-}
-
-export class SessionKeepAlive {
-  constructor(private readonly page: Page) {}
 
   /** Makes the next keep-alive due now and waits for the call it sends. */
-  async forceNext(): Promise<number> {
+  async forceKeepAlive(): Promise<number> {
     const call = this.page.waitForResponse((response) => response.url().endsWith('/api/account/keepalive'), { timeout: 15_000 });
     await this.page.evaluate((key) => localStorage.setItem(key, '0'), KEEP_ALIVE_KEY);
     return (await call).status();
