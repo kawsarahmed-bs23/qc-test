@@ -7,6 +7,7 @@ import { UserListPage } from '@pages/user-list.page';
 import { IdentityInvitePage } from '@pages/identity-invite.page';
 import { AppPasswordSignInPage, IdleWarningDialog, LockScreen, SessionStorageProbe, SessionTraffic } from '@pages/session-idle.page';
 import { HostIdentitySignInPage, SessionLockPage } from '@pages/session-lock.page';
+import { IdentityExpiredPage } from '@pages/session-expired.page';
 import { HostSiteAddressPage } from '@pages/host-site-address.page';
 import { HostFaviconPage } from '@pages/host-favicon.page';
 import { JobDraftPage } from '@pages/job-draft.page';
@@ -108,6 +109,7 @@ type TestFixtures = {
   sessionTraffic: SessionTraffic;
   hostIdentitySignInPage: HostIdentitySignInPage;
   sessionLockPage: SessionLockPage;
+  identityExpiredPage: IdentityExpiredPage;
   jobDraftPage: JobDraftPage;
   hostFaviconPage: HostFaviconPage;
   hostSiteAddressPage: HostSiteAddressPage;
@@ -292,6 +294,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await use(new SessionLockPage(page));
   },
   hostSiteAddressPage: async ({ page }, use) => {
+  identityExpiredPage: async ({ page }, use) => {
+    await use(new IdentityExpiredPage(page));
+  },
     await use(new HostSiteAddressPage(page));
   },
   hostFaviconPage: async ({ page }, use) => {
