@@ -1,6 +1,6 @@
 import type { APIRequestContext, APIResponse } from '@playwright/test';
 import { env } from '@config/env.config';
-import { CONTENT_HASH_HEADER, IDEMPOTENCY_KEY_HEADER, type SyncOperationType, type TicketFile } from '@api/driver-sync.api';
+import { IDEMPOTENCY_KEY_HEADER, type SyncOperationType } from '@api/driver-sync.api';
 
 export type HostSyncOperationStatus = 'sent' | 'duplicate' | 'invalid' | 'not-found' | 'conflict' | 'failed';
 
@@ -103,26 +103,8 @@ export class HostDriverSyncApi {
     return (await response.json()).data as { results: HostSyncOperationResult[]; changes: HostSyncPayload };
   }
 
-  accept(orderAssignmentId: number, key?: string): Promise<APIResponse> {
-    return this.request.post(`${hostApiUrl()}/api/driver-assignment/accept-assignment/${orderAssignmentId}`, { headers: this.headers(key) });
-  }
-
-  endHaul(tripId: number, key?: string): Promise<APIResponse> {
-    return this.request.put(`${hostApiUrl()}/api/driver/trips/${tripId}/end-haul`, { headers: this.headers(key), data: { isOfflineSync: false } });
-  }
-
-  sendMessage(orderAssignmentId: number, messageBody: string, key?: string): Promise<APIResponse> {
-    return this.request.post(`${hostApiUrl()}/api/driver-message/send`, { headers: this.headers(key), data: { orderAssignmentId, messageBody } });
-  }
-
-  markSeen(orderAssignmentId: number, key?: string): Promise<APIResponse> {
-    return this.request.put(`${hostApiUrl()}/api/driver-message/threads/${orderAssignmentId}/seen`, { headers: this.headers(key) });
-  }
-
-  uploadTicket(tripId: number, file: TicketFile, options: { key?: string; sha256?: string } = {}): Promise<APIResponse> {
-    const headers = this.headers(options.key);
-    if (options.sha256 !== undefined) headers[CONTENT_HASH_HEADER] = options.sha256;
-    return this.request.post(`${hostApiUrl()}/api/driver-trip-ticket/upload/${tripId}`, { headers, multipart: { file }, timeout: 120_000 });
+  call(method: 'GET' | 'POST' | 'PUT', route: string): Promise<APIResponse> {
+    return this.request.fetch(`${hostApiUrl()}/api/${route}`, { method, headers: this.headers(), data: method === 'GET' ? undefined : {} });
   }
 
   private headers(key?: string): Record<string, string> {

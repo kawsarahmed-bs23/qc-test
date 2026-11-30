@@ -247,24 +247,6 @@ export class HostApi {
     return response.status();
   }
 
-  driverAssignments(range: { from?: string; to?: string } = {}): Promise<APIResponse> {
-    const data: Record<string, string> = {};
-    if (range.from) data.searchFromAssignmentDate = range.from;
-    if (range.to) data.searchToAssignmentDate = range.to;
-    return this.request.post(`${hostApiUrl()}/api/driver-assignment/my-assignments`, { headers: this.headers(), data });
-  }
-
-  driverTickets(range: { from?: string; to?: string } = {}): Promise<APIResponse> {
-    const data: Record<string, string> = {};
-    if (range.from) data.searchFromTicketDate = range.from;
-    if (range.to) data.searchToTicketDate = range.to;
-    return this.request.post(`${hostApiUrl()}/api/driver-trip-ticket/my-tickets`, { headers: this.headers(), data });
-  }
-
-  quickReplies(): Promise<APIResponse> {
-    return this.request.get(`${hostApiUrl()}/api/driver-message/quick-replies`, { headers: this.headers() });
-  }
-
   sendDispatchMessage(driverUserId: string, orderAssignmentId: number, messageBody: string): Promise<APIResponse> {
     return this.request.post(`${hostApiUrl()}/api/dispatch/messages/send`, {
       headers: this.headers(),

@@ -14,7 +14,6 @@ import {
   runIdentitySeedScript,
   runSeedScript,
 } from '@utils/localDb';
-import type { APIRequestContext } from '@playwright/test';
 import {
   driverWorkRoutes,
   DriversMirrorApi,
@@ -78,16 +77,6 @@ function removeAll(userIds: string): void {
   runDriversSeedScript('drivers-qc825.remove.sql', { UserIds: userIds });
   runSeedScript('host-qc825.remove.sql');
   runIdentitySeedScript('identity-qc825.remove.sql');
-}
-
-const ASSIGNMENT_STATUSES = ['', 'pending', 'accepted', 'rejected', 'running', 'complete', 'noanswer', 'noshow', 'canceled', 'reassigned'];
-
-function statusName(value: unknown): string {
-  return typeof value === 'number'
-    ? ASSIGNMENT_STATUSES[value]
-    : String(value)
-        .toLowerCase()
-        .replace(/[-_\s]/g, '');
 }
 
 function hostDate(id: number, addDays = 0): string {
@@ -230,68 +219,6 @@ test.describe('Drivers API serves driver work from the DRIVERS mirror (QC-825)',
       );
     }
     removeAll(seeded ? `${seeded.userId},${seeded.secondDriverId}` : existingThrowawayDrivers());
-  });
-
-  test('DMIR-01 linking a driver fills the mirror, and my-assignments returns what the host itself returns for that driver (AC8, AC9)', async ({ request }) => {
-    test.skip(true, 'QC-920: no resync or host snapshots fill DRIVERS any more; only JobOffered does (DEVT-01, DMIR-05 setup).');
-    test.setTimeout(RESYNC_WINDOW + 60_000);
-
-    await expect
-      .poll(async () => (await api.assignments()).map((a) => a.orderAssignmentUuid).sort(), {
-        message: 'the resync sweep asks the host for the new link and its snapshots reach DRIVERS',
-        timeout: RESYNC_WINDOW,
-        intervals: [2_000, 5_000],
-      })
-      .toEqual([seeded.uuids.work, seeded.uuids.cancel, seeded.uuids.refuse, seeded.uuids.move, seeded.uuids.reject, seeded.uuids.haul].sort());
-    await expect
-      .poll(
-        () =>
-          driversValue(
-            `SELECT CASE WHEN SyncedAt IS NULL THEN 0 ELSE 1 END FROM app.DriverHostLinks l JOIN app.Hosts h ON h.${driversColumns().hostKey} = l.${driversColumns().host} WHERE l.${driversColumns().user} = ${sqlText(seeded.userId)} AND h.HostUUID = '${hostUuid}'`,
-          ),
-        {
-          message: 'DriverResyncCompleted, which follows the snapshots, marks the link synced',
-          timeout: SNAPSHOT_WINDOW,
-          ...POLL,
-        },
-      )
-      .toBe('1');
-    expect(
-      hostNumber(`SELECT COUNT(*) FROM app.DriverMirrorSubscriptions WHERE UserID_FK = ${sqlText(seeded.userId)} AND Active = 1`),
-      'the host subscribed the driver',
-    ).toBe(1);
-
-    const tomorrow = hostValue(`SELECT CONVERT(nvarchar(10), AssignmentDate, 23) FROM app.OrderAssignments WHERE OrderAssignmentID = ${seeded.ids.tomorrow}`)!;
-    expect((await api.assignments({ from: tomorrow, to: tomorrow })).map((a) => a.orderAssignmentUuid)).toEqual([seeded.uuids.tomorrow]);
-
-    const mirrored = (await api.assignments()).find((a) => a.orderAssignmentUuid === seeded.uuids.work)!;
-    expect(mirrored).toMatchObject({ status: 'pending', pending: false, pendingAction: null, lastCommandError: null, completedTripCount: 0, openTrip: null });
-
-    const host = new HostApi(request);
-    expect(await host.signIn(DRIVER_EMAIL, env.admin!.password), 'the driver signs in to the host API').toBe(200);
-    const hostResponse = await host.driverAssignments();
-    expect(hostResponse.status(), 'the host endpoint still answers').toBe(200);
-    const hostRows = (await hostResponse.json()).data.data as Record<string, unknown>[];
-    const own = hostRows.find((row) => row.orderAssignmentId === seeded.ids.work);
-    expect(own, 'the host lists the work assignment by its int id').toBeDefined();
-    expect(own, 'the host shape is unchanged: no mirror fields').not.toHaveProperty('pending');
-    expect(own).not.toHaveProperty('orderAssignmentUuid');
-
-    for (const field of [
-      'jobDocNameWithPrefix',
-      'origin',
-      'destination',
-      'materialName',
-      'assignmentDate',
-      'timeWindowStart',
-      'timeWindowEnd',
-      'loadsAssigned',
-      'completedTripCount',
-      'notes',
-    ] as const) {
-      expect(mirrored[field as keyof MirrorAssignment], `${field} matches the host`).toEqual(own![field]);
-    }
-    expect(statusName(mirrored.status), 'status matches the host').toBe(statusName(own!.status));
   });
 
   test('DMIR-02 one my-assignments list covers every linked Host with dispatch on, each row with its HostUUID, and X-Host-Uuid changes nothing (D66, D61)', async () => {
@@ -794,11 +721,6 @@ test.describe('Drivers API serves driver work from the DRIVERS mirror (QC-825)',
   const mirrorTrip = async (orderAssignmentUuid: string, trip: string) =>
     (await api.assignment(orderAssignmentUuid))?.trips?.find((t) => t.tripUuid === trip) as (MirrorTrip & { reopenUntil?: string | null }) | undefined;
   const hostTripStatus = (trip: string) => hostNumber(`SELECT Status FROM app.Trips WHERE TripUUID = '${trip}'`);
-  const signedInHostDriver = async (request: APIRequestContext) => {
-    const host = new HostApi(request);
-    expect(await host.signIn(DRIVER_EMAIL, env.admin!.password), 'the driver signs in to the host API').toBe(200);
-    return host;
-  };
   const ticketedTrip = () => driversValue(`SELECT LOWER(CONVERT(nvarchar(36), TicketUUID)) FROM app.Tickets WHERE TripUUID = '${tripUuid}'`);
 
   test('DMIR-16 reject-assignment checks the note, then the host records the decline with the note and the job can no longer be answered', async () => {
@@ -1052,67 +974,14 @@ test.describe('Drivers API serves driver work from the DRIVERS mirror (QC-825)',
     expect(hostNumber(`SELECT InvoiceID_FK FROM app.Tickets WHERE TicketID = ${ticketId}`)).toBe(originalInvoice);
   });
 
-  test("DMIR-23 quick-replies are the host's own quick replies", async ({ request }) => {
-    const host = await signedInHostDriver(request);
-    const hostResponse = await host.quickReplies();
-    expect(hostResponse.status()).toBe(200);
-    const hostReplies = ((await hostResponse.json()).data as { label: string; keyword: string }[]).map(({ label, keyword }) => ({ label, keyword }));
+  test("DMIR-23 quick-replies are the host's own quick replies, as the host sent them to DRIVERS", async () => {
+    const stored = JSON.parse(driversValue(`SELECT QuickRepliesJson FROM app.Hosts WHERE HostUUID = '${hostUuid}'`) ?? '[]') as Record<string, string>[];
+    const hostReplies = stored.map((r) => ({ label: r.label ?? r.Label, keyword: r.keyword ?? r.Keyword }));
     const mirrored = await api.quickReplies(hostUuid);
     expect(mirrored.status()).toBe(200);
     const mirroredReplies = ((await mirrored.json()).data.data as { label: string; keyword: string }[]).map(({ label, keyword }) => ({ label, keyword }));
-    expect(hostReplies.length).toBeGreaterThan(0);
+    expect(hostReplies.length, 'the host sent its quick replies').toBeGreaterThan(0);
     expect(mirroredReplies).toEqual(hostReplies);
-  });
-
-  test('DMIR-24 my-assignments and my-tickets date ranges return the same work as the host endpoints for the same range', async ({ request }) => {
-    test.skip(true, 'QC-920: DRIVERS holds only work offered through JobOffered, so it no longer equals the host endpoints for SQL-seeded rows.');
-    const host = await signedInHostDriver(request);
-    const ranges = {
-      'yesterday to tomorrow': { from: hostDate(seeded.ids.work, -1), to: hostDate(seeded.ids.work, 1) },
-      'a range without the seeded days': { from: hostDate(seeded.ids.work, 5), to: hostDate(seeded.ids.work, 6) },
-    };
-    const uuidsOf = (table: 'OrderAssignments' | 'Trips', ids: number[]) => {
-      if (ids.length === 0) return [];
-      const [uuid, key] = table === 'Trips' ? ['TripUUID', 'TripID'] : ['OrderAssignmentUUID', 'OrderAssignmentID'];
-      return (hostValue(`SELECT STRING_AGG(LOWER(CONVERT(nvarchar(36), ${uuid})), ',') FROM app.${table} WHERE ${key} IN (${ids.join(',')})`) ?? '')
-        .split(',')
-        .sort();
-    };
-
-    for (const [label, range] of Object.entries(ranges)) {
-      const mirrorAssignments = await api.myAssignments(range);
-      const hostAssignments = await host.driverAssignments(range);
-      expect([mirrorAssignments.status(), hostAssignments.status()], `${label}: my-assignments`).toEqual([200, 200]);
-      const mirrored = ((await mirrorAssignments.json()).data.data as { orderAssignmentUuid: string }[]).map((a) => a.orderAssignmentUuid).sort();
-      const hosted = uuidsOf(
-        'OrderAssignments',
-        ((await hostAssignments.json()).data.data as { orderAssignmentId: number }[]).map((a) => a.orderAssignmentId),
-      );
-      expect(mirrored, `${label}: the same assignments as the host`).toEqual(hosted);
-
-      const mirrorTickets = await api.myTickets(range);
-      const hostTickets = await host.driverTickets(range);
-      expect([mirrorTickets.status(), hostTickets.status()], `${label}: my-tickets`).toEqual([200, 200]);
-      const mirrorBody = (await mirrorTickets.json()).data;
-      const hostBody = (await hostTickets.json()).data;
-      expect((mirrorBody.data as { tripUuid: string }[]).map((t) => t.tripUuid).sort(), `${label}: the same finished loads as the host`).toEqual(
-        uuidsOf(
-          'Trips',
-          (hostBody.data as { tripId: number }[]).map((t) => t.tripId),
-        ),
-      );
-      expect({ loads: mirrorBody.totalLoads, tickets: mirrorBody.totalTickets, missing: mirrorBody.totalMissing }, `${label}: the same totals`).toEqual({
-        loads: hostBody.totalLoads,
-        tickets: hostBody.totalTickets,
-        missing: hostBody.totalMissing,
-      });
-    }
-
-    const backwards = { from: hostDate(seeded.ids.work, 1), to: hostDate(seeded.ids.work, -1) };
-    expect((await api.myAssignments(backwards)).status(), 'my-assignments with to before from').toBe(400);
-    expect((await host.driverAssignments(backwards)).status(), 'the host agrees').toBe(400);
-    expect((await api.myTickets(backwards)).status(), 'my-tickets with to before from').toBe(400);
-    expect((await host.driverTickets(backwards)).status(), 'the host agrees').toBe(400);
   });
 
   test('DMIR-25 a ticket upload with the wrong type, over 10 MB or on a load that already has a ticket is refused and sends nothing', async () => {

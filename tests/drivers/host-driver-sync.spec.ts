@@ -1,19 +1,16 @@
-import { createHash, randomUUID } from 'crypto';
-import * as fs from 'fs';
-import * as path from 'path';
+import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from '@fixtures/pageFixtures';
 import { canSeedLocalDb, canUseIdentityDb, querySingleValue, runSeedScript } from '@utils/localDb';
 import { HostApi } from '@api/drivers-mirror.api';
-import { isReplayed, withCursor, type TicketFile } from '@api/driver-sync.api';
+import { withCursor } from '@api/driver-sync.api';
 import { HostDriverSyncApi, type HostSyncPayload } from '@api/host-driver-sync.api';
-import { env, TEST_DATA_DIR } from '@config/env.config';
+import { env } from '@config/env.config';
 
 const DRIVER_EMAIL = 'e2e.qc829h.driver@quarryconnect.test';
 const SECOND_DRIVER_EMAIL = 'e2e.qc829h.driver2@quarryconnect.test';
 const DISPATCHER_EMAIL = 'e2e.qc829h.dispatcher@quarryconnect.test';
 const MARKER = 'e2e-qc829h';
-const TICKET_JPEG = path.join(TEST_DATA_DIR, 'qc803', 'logo-solid.jpg');
 const DAY_MS = 24 * 3600 * 1000;
 
 type Role = 'work' | 'other' | 'edit' | 'gone' | 'move' | 'chat';
@@ -37,10 +34,6 @@ function hostValue(query: string): string | null {
 
 function hostNumber(query: string): number {
   return Number(querySingleValue(query) ?? '0');
-}
-
-function sha256(buffer: Buffer): string {
-  return createHash('sha256').update(buffer).digest('hex');
 }
 
 function idsOf<T>(rows: T[], field: keyof T): number[] {
@@ -74,8 +67,6 @@ test.describe('Host API local-first driver sync: delta reads, batched writes and
   let context: APIRequestContext;
   let driver: HostDriverSyncApi;
   let settled = '';
-  let tripId = 0;
-  let uploaded: Buffer | null = null;
 
   const receipts = (where: string) => hostNumber(`SELECT COUNT(*) FROM app.DriverCommandReceipts WHERE UserID_FK = ${sqlText(seeded.userId)} AND ${where}`);
   const assignmentStatus = (role: Role) =>
@@ -358,22 +349,13 @@ test.describe('Host API local-first driver sync: delta reads, batched writes and
     settled = again.changes.cursor;
   });
 
-  test('HSYNC-09 one send-message key sent through POST api/driver-sync and then driver-message/send makes one host message and one receipt, and the route answers as a replay', async () => {
+  test('HSYNC-09 one send-message key sent twice through POST api/driver-sync makes one host message and one receipt, and the second answer is a duplicate', async () => {
     const key = randomUUID();
     const body = `${MARKER} idempotent ${Date.now()}`;
     const first = await driver.apply([{ key, type: 'send-message', targetId: seeded.ids.work, messageBody: body }]);
     expect(first.results[0]).toMatchObject({ key, status: 'sent', error: null });
     const messageId = first.results[0].targetId!;
     expect(messageId).toBeGreaterThan(0);
-
-    const routed = await driver.sendMessage(seeded.ids.work, body, key);
-    expect(routed.status(), await routed.text()).toBe(200);
-    expect(isReplayed(routed), 'Idempotent-Replayed: true').toBe(true);
-    expect((await routed.json()).data, 'the replay answers with the stored message').toMatchObject({
-      messageId,
-      messageBody: body,
-      orderAssignmentId: seeded.ids.work,
-    });
 
     const batchedAgain = await driver.apply([{ key, type: 'send-message', targetId: seeded.ids.work, messageBody: body }]);
     expect(batchedAgain.results[0]).toMatchObject({ key, status: 'duplicate', targetId: messageId });
@@ -387,25 +369,19 @@ test.describe('Host API local-first driver sync: delta reads, batched writes and
     ).toBe(`1:SendDriverMessageCommand:${seeded.uuids.work}`);
   });
 
-  test('HSYNC-10 a key reused for another type or another target is 409 on the routes and conflict in the batch, and changes nothing', async () => {
+  test('HSYNC-10 a key reused for another type or another target is a conflict in the batch, and changes nothing', async () => {
     const key = randomUUID();
     const body = `${MARKER} reused key ${Date.now()}`;
-    const sent = await driver.sendMessage(seeded.ids.work, body, key);
-    expect(sent.status(), await sent.text()).toBe(200);
-    expect(isReplayed(sent)).toBe(false);
+    const sent = await driver.apply([{ key, type: 'send-message', targetId: seeded.ids.work, messageBody: body }]);
+    expect(sent.results[0]).toMatchObject({ key, status: 'sent' });
     const statusBefore = assignmentStatus('edit');
 
     const otherType = await driver.apply([{ key, type: 'accept-assignment', targetId: seeded.ids.edit }]);
     expect(otherType.results[0]).toMatchObject({ key, status: 'conflict' });
     expect(otherType.results[0].error).toBeTruthy();
-    const otherTypeRoute = await driver.accept(seeded.ids.edit, key);
-    expect(otherTypeRoute.status(), 'the same key on accept-assignment').toBe(409);
-    expect(isReplayed(otherTypeRoute)).toBe(false);
 
-    const otherTarget = await driver.sendMessage(seeded.ids.chat, `${body} elsewhere`, key);
-    expect(otherTarget.status(), 'the same key and type on another assignment').toBe(409);
-    const otherTargetBatch = await driver.apply([{ key, type: 'send-message', targetId: seeded.ids.chat, messageBody: `${body} elsewhere` }]);
-    expect(otherTargetBatch.results[0]).toMatchObject({ key, status: 'conflict' });
+    const otherTarget = await driver.apply([{ key, type: 'send-message', targetId: seeded.ids.chat, messageBody: `${body} elsewhere` }]);
+    expect(otherTarget.results[0]).toMatchObject({ key, status: 'conflict' });
 
     expect(assignmentStatus('edit'), 'the conflicting accept changed nothing').toBe(statusBefore);
     expect(messagesByBody(`${body} elsewhere`), 'no message on the other assignment').toBe(0);
@@ -413,115 +389,77 @@ test.describe('Host API local-first driver sync: delta reads, batched writes and
     expect(hostNumber(`SELECT COUNT(*) FROM app.DriverCommandReceipts WHERE CommandUUID = '${key}'`), 'still one receipt').toBe(1);
   });
 
-  test('HSYNC-11 an Idempotency-Key that is not a UUID, or the empty UUID, is 400 and nothing is written', async () => {
-    const body = `${MARKER} bad key ${Date.now()}`;
-    const statusBefore = assignmentStatus('edit');
-    for (const bad of ['not-a-uuid', '00000000-0000-0000-0000-000000000000', '12345']) {
-      expect((await driver.sendMessage(seeded.ids.work, body, bad)).status(), `driver-message/send with Idempotency-Key: ${bad}`).toBe(400);
-      expect((await driver.accept(seeded.ids.edit, bad)).status(), `accept-assignment with Idempotency-Key: ${bad}`).toBe(400);
-      expect((await driver.markSeen(seeded.ids.work, bad)).status(), `threads/seen with Idempotency-Key: ${bad}`).toBe(400);
+  test('HSYNC-11 the Driver App routes retired from the host API answer 404 to a signed-in driver and write nothing (QC-951)', async () => {
+    const receiptsBefore = receipts('1 = 1');
+    const id = seeded.ids.work;
+    for (const [method, route] of [
+      ['POST', `driver-assignment/accept-assignment/${id}`],
+      ['GET', `driver-assignment/details/${id}`],
+      ['POST', 'driver-assignment/my-assignments'],
+      ['POST', `driver-assignment/reject-assignment/${id}`],
+      ['POST', 'driver-location/pings'],
+      ['GET', 'driver-message/quick-replies'],
+      ['POST', 'driver-message/send'],
+      ['GET', 'driver-message/threads'],
+      ['GET', `driver-message/threads/${id}`],
+      ['PUT', `driver-message/threads/${id}/seen`],
+      ['POST', 'driver-trip-ticket/my-tickets'],
+      ['POST', `driver-trip-ticket/reprocess/${id}`],
+      ['POST', `driver-trip-ticket/review/${id}`],
+      ['POST', `driver-trip-ticket/upload/${id}`],
+      ['POST', `driver/assignments/${id}/begin-haul`],
+      ['POST', `driver/assignments/${id}/finish-day`],
+      ['PUT', `driver/trips/${id}/end-haul`],
+      ['PUT', `driver/trips/${id}/reopen-haul`],
+      ['POST', `driver/trips/${id}/report-problem`],
+      ['GET', `drivers-service/drivers/${seeded.userId}`],
+    ] as const) {
+      expect((await driver.call(method, route)).status(), `${method} api/${route}`).toBe(404);
     }
-    expect(messagesByBody(body)).toBe(0);
-    expect(assignmentStatus('edit')).toBe(statusBefore);
+    expect(receipts('1 = 1'), 'no receipts written').toBe(receiptsBefore);
   });
 
-  test('HSYNC-12 a begin-haul in the batch answers with the new trip id, keyed end-haul replays, and a ticket upload stores its photo hash and brings the trip and its assignment back', async () => {
-    test.setTimeout(240_000);
+  test('HSYNC-12 keyed accept, begin-haul and end-haul through the batch land once, the same keys again are duplicates, and the trip and its assignment come back', async () => {
     test.skip(
       !hostHasTicketStatusColumn(),
       "The local host database has no app.Tickets.TicketStatusID_FK (QC-724's quarryconnect-api/QuarryConnect.WebApi/Scripts/QC-724 Ticket Status.sql is not applied), so every host trip model answers 500 'Invalid column name'.",
     );
     const acceptKey = randomUUID();
-    const accepted = await driver.accept(seeded.ids.work, acceptKey);
-    expect(accepted.status(), await accepted.text()).toBe(200);
-    expect(isReplayed(accepted)).toBe(false);
-    const acceptedAgain = await driver.accept(seeded.ids.work, acceptKey);
-    expect(acceptedAgain.status()).toBe(200);
-    expect(isReplayed(acceptedAgain), 'accept repeated with its key').toBe(true);
-    expect((await acceptedAgain.json()).data).toMatchObject({ orderAssignmentId: seeded.ids.work, status: 'accepted' });
+    const accepted = await driver.apply([{ key: acceptKey, type: 'accept-assignment', targetId: seeded.ids.work }]);
+    expect(accepted.results[0], accepted.results[0].error ?? '').toMatchObject({ key: acceptKey, status: 'sent' });
+    const acceptedAgain = await driver.apply([{ key: acceptKey, type: 'accept-assignment', targetId: seeded.ids.work }]);
+    expect(acceptedAgain.results[0], 'accept repeated with its key').toMatchObject({ key: acceptKey, status: 'duplicate' });
     expect(receipts(`CommandUUID = '${acceptKey}'`)).toBe(1);
 
     const beginKey = randomUUID();
     const begin = await driver.apply([{ key: beginKey, type: 'begin-haul', targetId: seeded.ids.work, isOfflineSync: false }]);
     expect(begin.results[0], begin.results[0].error ?? '').toMatchObject({ key: beginKey, status: 'sent' });
-    tripId = begin.results[0].targetId!;
+    const tripId = begin.results[0].targetId!;
     expect(
       hostValue(`SELECT CONCAT(OrderAssignmentID_FK, ':', Status, ':', LOWER(CONVERT(nvarchar(36), TripUUID))) FROM app.Trips WHERE TripID = ${tripId}`),
       'the result names the new host trip',
     ).toBe(`${seeded.ids.work}:20:${beginKey}`);
     expect(begin.changes.trips.map((t) => t.tripId)).toContain(tripId);
+    const beforeEnd = begin.changes.cursor;
 
     const endKey = randomUUID();
-    const end = await driver.endHaul(tripId, endKey);
-    expect(end.status(), await end.text()).toBe(200);
-    expect(isReplayed(end)).toBe(false);
-    const endAgain = await driver.endHaul(tripId, endKey);
-    expect(endAgain.status(), 'end-haul repeated with its key').toBe(200);
-    expect(isReplayed(endAgain)).toBe(true);
+    const end = await driver.apply([{ key: endKey, type: 'end-haul', targetId: tripId, isOfflineSync: false }]);
+    expect(end.results[0], end.results[0].error ?? '').toMatchObject({ key: endKey, status: 'sent' });
+    const endAgain = await driver.apply([{ key: endKey, type: 'end-haul', targetId: tripId, isOfflineSync: false }]);
+    expect(endAgain.results[0], 'end-haul repeated with its key').toMatchObject({ key: endKey, status: 'duplicate' });
     expect(hostNumber(`SELECT Status FROM app.Trips WHERE TripID = ${tripId}`), 'the trip is Complete').toBe(30);
     expect(hostNumber(`SELECT COUNT(*) FROM app.Trips WHERE OrderAssignmentID_FK = ${seeded.ids.work}`), 'one trip').toBe(1);
-    const beforeUpload = (await driver.changes(settled)).cursor;
+    expect(receipts(`CommandUUID IN ('${beginKey}', '${endKey}')`), 'one receipt per key').toBe(2);
 
-    const file: TicketFile = { name: 'e2e-qc829h-ticket.jpg', mimeType: 'image/jpeg', buffer: fs.readFileSync(TICKET_JPEG) };
-    const uploadKey = randomUUID();
-    const upload = await driver.uploadTicket(tripId, file, { key: uploadKey, sha256: sha256(file.buffer) });
-    if (upload.status() >= 500) {
-      const reason = await upload.text();
-      test.info().annotations.push({
-        type: 'skip',
-        description: `The host could not store the photo (${upload.status()}: ${reason.slice(0, 200)}); the upload replay was not verified.`,
-      });
-      test.skip(true, `The local host S3 bucket refused the upload (${upload.status()}).`);
-    }
-    expect(upload.status(), await upload.text()).toBe(200);
-    expect(isReplayed(upload)).toBe(false);
-    expect((await upload.json()).data).toMatchObject({ tripId, orderAssignmentId: seeded.ids.work });
-    expect(hostNumber(`SELECT TicketID_FK FROM app.Trips WHERE TripID = ${tripId}`), 'the trip has a ticket').toBeGreaterThan(0);
-    uploaded = file.buffer;
-    expect(
-      hostValue(
-        `SELECT CONCAT(COUNT(*), ':', MIN(CommandType), ':', MIN(RTRIM(ContentHash))) FROM app.DriverCommandReceipts WHERE CommandUUID = '${uploadKey}'`,
-      ),
-      'the upload receipt keeps the photo hash',
-    ).toBe(`1:TicketImageUploadedCommand:${sha256(file.buffer)}`);
-
-    const delta = await driver.changes(beforeUpload);
+    const delta = await driver.changes(beforeEnd);
     expect(
       delta.trips.map((t) => t.tripId),
-      'the changed ticket comes back as its trip',
+      'the ended load comes back as its trip',
     ).toContain(tripId);
-    expect(delta.trips.find((t) => t.tripId === tripId)!.ticketId).toBeTruthy();
     expect(
       delta.assignments.map((a) => a.orderAssignmentId),
       'the changed trip brings its assignment',
     ).toContain(seeded.ids.work);
     settled = delta.cursor;
-  });
-
-  test('HSYNC-13 the same photo again is a replay with no second receipt, with a new key and the hash or with no headers, and a wrong or non-hex hash is 400', async () => {
-    test.setTimeout(120_000);
-    test.skip(!uploaded, 'HSYNC-12 did not upload a photo (skipped or failed).');
-    const file: TicketFile = { name: 'e2e-qc829h-ticket-again.jpg', mimeType: 'image/jpeg', buffer: uploaded! };
-    const tripUuid = hostValue(`SELECT LOWER(CONVERT(nvarchar(36), TripUUID)) FROM app.Trips WHERE TripID = ${tripId}`)!;
-    const uploadReceipts = () => receipts(`CommandType = N'TicketImageUploadedCommand' AND TargetUUID = '${tripUuid}'`);
-    const ticketsBefore = hostNumber(`SELECT COUNT(*) FROM app.Tickets WHERE TripID_FK = ${tripId}`);
-    expect(uploadReceipts()).toBe(1);
-
-    for (const [label, options] of [
-      ['a new key with the same X-Content-SHA256', { key: randomUUID(), sha256: sha256(uploaded!) }],
-      ['the same photo with no headers (the server hashes it)', {}],
-    ] as const) {
-      const again = await driver.uploadTicket(tripId, file, options);
-      expect(again.status(), `${label}: ${await again.text()}`).toBe(200);
-      expect(isReplayed(again), `${label}: Idempotent-Replayed`).toBe(true);
-      expect((await again.json()).data, label).toMatchObject({ tripId });
-    }
-
-    const other = Buffer.concat([uploaded!, Buffer.from(MARKER)]);
-    expect((await driver.uploadTicket(tripId, file, { key: randomUUID(), sha256: sha256(other) })).status(), 'a hash of other bytes').toBe(400);
-    expect((await driver.uploadTicket(tripId, file, { sha256: 'abc123' })).status(), 'a hash that is not 64 hex characters').toBe(400);
-    expect((await driver.uploadTicket(tripId, file, { sha256: 'z'.repeat(64) })).status(), 'a 64-character hash that is not hex').toBe(400);
-    expect(uploadReceipts(), 'still one upload receipt').toBe(1);
-    expect(hostNumber(`SELECT COUNT(*) FROM app.Tickets WHERE TripID_FK = ${tripId}`), 'no second ticket').toBe(ticketsBefore);
   });
 });
