@@ -125,6 +125,7 @@ test.describe('Identity "This page has expired" page (QC-1026)', { tag: ['@regre
       await postStaleResetPassword(page, link, 'Expired-Reset-1!');
 
       await identityExpiredPage.expectContinueTo(identityExpiredPage.hostSiteUrl(), hostName);
+      identityExpiredPage.expectAddressWithoutTokenOf(link);
       await expectResetLinkUnused(page, link);
     },
   );

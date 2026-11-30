@@ -59,6 +59,13 @@ export class IdentityExpiredPage extends BasePage {
     await expect(this.footer).toContainText(hostName);
   }
 
+  /** The link's token (its `t` value) must not be copied into the expired page's address. */
+  expectAddressWithoutTokenOf(link: string): void {
+    const token = new URL(link).searchParams.get('t');
+    expect(token, 'the link carries a token').toBeTruthy();
+    expect(this.page.url(), 'the expired page address carries no token').not.toContain(token!);
+  }
+
   async expectNoContinue(): Promise<void> {
     await this.expectShown();
     await expect(this.message).toHaveText(EXPIRED_TEXT.en.closeMessage);
