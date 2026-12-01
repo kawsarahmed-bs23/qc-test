@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page, type Response } from '@playwright/test';
 import type { Credentials } from '@config/env.config';
 import { IdentityLoginPage, IdentityTwoStepPage } from '@pages/identity-login.page';
 
@@ -210,6 +210,24 @@ export interface ElementBox {
   height: number;
 }
 
+export interface DateRangeFilterResult {
+  searchFromDate: string | null;
+  searchToDate: string | null;
+  customerListStatuses: number[];
+  customerListQueries: string[];
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function inputDate(date: Date): string {
+  return `${SHORT_MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
+}
+
+function captionDate(date: Date): string {
+  return `${SHORT_DAYS[date.getDay()]} ${SHORT_MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
 export class DispatchOrdersPage {
   readonly table: Locator;
   readonly rows: Locator;
@@ -264,11 +282,75 @@ export class DispatchOrdersPage {
     return cell.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
   }
 
-  private async typeDate(input: Locator, date: Date): Promise<void> {
+  async filterRange(from: Date, to: Date): Promise<DateRangeFilterResult> {
+    const customerLists: Response[] = [];
+    const onResponse = (r: Response) => {
+      if (/\/api\/dispatch\/customers$/.test(new URL(r.url()).pathname)) {
+        customerLists.push(r);
+      }
+    };
+    this.page.on('response', onResponse);
+    try {
+      await this.typeDate(this.fromDate, from);
+      const list = await this.typeDate(this.toDate, to);
+      await expect(this.caption).toContainText(captionDate(to));
+      const payload = list.request().postDataJSON() as { searchFromDate: string | null; searchToDate: string | null };
+      return {
+        searchFromDate: payload.searchFromDate,
+        searchToDate: payload.searchToDate,
+        customerListStatuses: customerLists.map((r) => r.status()),
+        customerListQueries: customerLists.map((r) => new URL(r.url()).search),
+      };
+    } finally {
+      this.page.off('response', onResponse);
+    }
+  }
+
+  async expectRangeInputs(from: Date, to: Date): Promise<void> {
+    await expect(this.fromDate).toHaveValue(inputDate(from));
+    await expect(this.toDate).toHaveValue(inputDate(to));
+  }
+
+  async expectRangeCaption(from: Date, to: Date): Promise<void> {
+    await expect(this.caption).toHaveText(`Job orders assigned to dispatch for ${captionDate(from)} – ${captionDate(to)}`);
+  }
+
+  async dateInputOverflow(): Promise<{ field: string; value: string; scrollWidth: number; clientWidth: number }[]> {
+    const measure = (field: string, input: Locator) =>
+      input.evaluate((el, name) => {
+        const box = el as HTMLInputElement;
+        return { field: name, value: box.value, scrollWidth: box.scrollWidth, clientWidth: box.clientWidth };
+      }, field);
+    return [await measure('From', this.fromDate), await measure('To', this.toDate)];
+  }
+
+  async dateTexts(): Promise<string[]> {
+    return (await this.rows.locator('td.col-date').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  }
+
+  async orderIds(): Promise<number[]> {
+    const ids: number[] = [];
+    for (const row of await this.rows.all()) {
+      ids.push(await this.orderIdOf(row));
+    }
+    return ids;
+  }
+
+  get errorToast(): Locator {
+    return this.page.getByText('Bad request');
+  }
+
+  private get caption(): Locator {
+    return this.page.locator('.orders-caption');
+  }
+
+  private async typeDate(input: Locator, date: Date): Promise<Response> {
     const list = this.listResponse();
     await input.fill(`${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`);
     await input.press('Tab');
-    expect((await list).ok(), 'POST api/order/list').toBe(true);
+    const response = await list;
+    expect(response.ok(), 'POST api/order/list').toBe(true);
+    return response;
   }
 
   private listResponse() {
