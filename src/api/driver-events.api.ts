@@ -94,11 +94,12 @@ export class HostDriverEventsApi {
 
 /** The Drivers API driver writes that raise JobAccepted, TripStarted, GpsTraceUploaded, TripCompleted and DriverMessageSent. */
 export class DriverEventsApi extends DriversMirrorApi {
-  beginHaulWithTrip(orderAssignmentUuid: string, tripUuid: string): Promise<APIResponse> {
+  beginHaulWithTrip(orderAssignmentUuid: string, tripUuid: string, deviceId?: string): Promise<APIResponse> {
     return this.send({
       method: 'POST',
       path: `/driver/assignments/${orderAssignmentUuid}/begin-haul`,
       data: { tripUuid, deviceStartedAt: new Date(Date.now() - 60_000).toISOString(), isOfflineSync: false },
+      deviceId,
     });
   }
 }

@@ -66,6 +66,7 @@ export interface DriverWorkRoute {
   path: string;
   data?: unknown;
   idempotencyKey?: string;
+  deviceId?: string;
 }
 
 export interface LocationPing {
@@ -116,8 +117,8 @@ export class DriversMirrorApi {
     return this.send({ method: 'POST', path: `/driver/assignments/${orderAssignmentUuid}/begin-haul`, data: { isOfflineSync: false } });
   }
 
-  endHaul(tripUuid: string): Promise<APIResponse> {
-    return this.send({ method: 'PUT', path: `/driver/trips/${tripUuid}/end-haul`, data: { isOfflineSync: false } });
+  endHaul(tripUuid: string, deviceId?: string): Promise<APIResponse> {
+    return this.send({ method: 'PUT', path: `/driver/trips/${tripUuid}/end-haul`, data: { isOfflineSync: false }, deviceId });
   }
 
   myTickets(range: { from?: string; to?: string } = {}): Promise<APIResponse> {
@@ -131,8 +132,8 @@ export class DriversMirrorApi {
     return this.send({ method: 'POST', path: `/driver-assignment/reject-assignment/${orderAssignmentUuid}`, data: { note } });
   }
 
-  reopenHaul(tripUuid: string, idempotencyKey?: string): Promise<APIResponse> {
-    return this.send({ method: 'PUT', path: `/driver/trips/${tripUuid}/reopen-haul`, idempotencyKey });
+  reopenHaul(tripUuid: string, idempotencyKey?: string, deviceId?: string): Promise<APIResponse> {
+    return this.send({ method: 'PUT', path: `/driver/trips/${tripUuid}/reopen-haul`, idempotencyKey, deviceId });
   }
 
   reportProblem(tripUuid: string, notes?: string, idempotencyKey?: string): Promise<APIResponse> {
@@ -198,7 +199,11 @@ export class DriversMirrorApi {
   send(route: DriverWorkRoute, hostHeader: string | null = null): Promise<APIResponse> {
     return this.request.fetch(`${baseUrl()}${route.path}`, {
       method: route.method,
-      headers: { ...this.headers(hostHeader), ...(route.idempotencyKey ? { 'Idempotency-Key': route.idempotencyKey } : {}) },
+      headers: {
+        ...this.headers(hostHeader),
+        ...(route.idempotencyKey ? { 'Idempotency-Key': route.idempotencyKey } : {}),
+        ...(route.deviceId !== undefined ? { 'X-Device-Id': route.deviceId } : {}),
+      },
       data: route.data,
     });
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect } from '@fixtures/pageFixtures';
@@ -42,6 +43,14 @@ import { InviteeBrowser } from '@pages/user-invites.page';
 const SOURCE_ORDER_ID = 26;
 const LOADS = 3;
 const DEVICE = 'e2e-dflow-device';
+const PHONE_A = 'e2e-dflow-phone-a';
+const PHONE_B = 'e2e-dflow-phone-b';
+const LOAD_PHONES: { begin?: string; upload: string; end: string }[] = [
+  { begin: PHONE_A, upload: PHONE_A, end: PHONE_A },
+  { begin: PHONE_A, upload: PHONE_B, end: PHONE_B },
+  { upload: PHONE_B, end: PHONE_B },
+];
+const DEVICE_AUDIT_SQL = path.resolve(__dirname, '..', '..', '..', 'quarryconnect-sql', 'scripts', 'QC1119_driver_device_audit.sql');
 const QUEUE = { timeout: 30_000, intervals: [500, 1_000, 2_000] };
 const LINK = { timeout: 90_000, intervals: [1_000, 2_000, 5_000] };
 const KEY_CACHE = { timeout: 400_000, intervals: [5_000, 10_000] };
@@ -58,6 +67,14 @@ function hostValue(query: string): string | null {
 
 function driversValue(query: string): string | null {
   return queryDriversDb(query);
+}
+
+function tripDevices(query: (sql: string) => string | null, tripUuid: string): string | null {
+  return query(`SELECT CONCAT(ISNULL(StartedDeviceID, '<null>'), '|', ISNULL(CompletedDeviceID, '<null>')) FROM app.Trips WHERE TripUUID = '${tripUuid}'`);
+}
+
+function ticketDevice(query: (sql: string) => string | null, ticketUuid: string): string | null {
+  return query(`SELECT ISNULL(DeviceID, '<null>') FROM app.Tickets WHERE TicketUUID = '${ticketUuid}' AND Active = 1`);
 }
 
 function secondsAgo(seconds: number): string {
@@ -306,9 +323,13 @@ test.describe('Driver flows: registration by invite and a three-load job hauled 
       const trip = { uuid: randomUUID(), ticketUuid: randomUUID(), ticketNumber: `DFL${Date.now() % 1_000_000}${load}` };
       job.trips.push(trip);
 
-      const begun = await driver.beginHaulWithTrip(job.uuid, trip.uuid);
+      const phones = LOAD_PHONES[load - 1];
+      const begun = await driver.beginHaulWithTrip(job.uuid, trip.uuid, phones.begin);
       expect(begun.status(), await begun.text()).toBe(202);
       await expect.poll(() => hostNumber(`SELECT COUNT(*) FROM app.Trips WHERE TripUUID = '${trip.uuid}'`), { message: 'TripStarted creates the host trip', ...QUEUE }).toBe(1);
+      const opened = (await driver.assignment(job.uuid)) as unknown as { openTrip?: { tripUuid?: string; startedDeviceId?: string | null } } | null;
+      expect(opened?.openTrip?.tripUuid, 'details carry the open load').toBe(trip.uuid);
+      expect(opened?.openTrip?.startedDeviceId, 'QC-1119: the open load names the phone that began it (empty without X-Device-Id)').toBe(phones.begin ?? '');
       await expect.poll(() => assignmentStatus(job.id), { message: 'the host assignment is Running', ...QUEUE }).toBe(4);
 
       const pings: GpsPing[] = [0, 1, 2].map((i) => ({
@@ -333,7 +354,12 @@ test.describe('Driver flows: registration by invite and a three-load job hauled 
           .toBe(1);
       }
 
-      const uploaded = await driver.upload(trip.uuid, { name: 'e2e-dflow-ticket.jpg', mimeType: 'image/jpeg', buffer: photo }, { ticketUuid: trip.ticketUuid });
+      const ended = await driver.endHaul(trip.uuid, phones.end);
+      expect(ended.status(), await ended.text()).toBe(202);
+      await expect
+        .poll(() => hostNumber(`SELECT Status FROM app.Trips WHERE TripUUID = '${trip.uuid}'`), { message: 'TripCompleted reaches the host', ...QUEUE })
+        .toBe(30);
+      const uploaded = await driver.upload(trip.uuid, { name: 'e2e-dflow-ticket.jpg', mimeType: 'image/jpeg', buffer: photo }, { ticketUuid: trip.ticketUuid, deviceId: phones.upload });
       test.info().annotations.push({ type: 'upload', description: `load ${load}: ${uploaded.status()} ${(await uploaded.text()).slice(0, 200)}` });
       expect(uploaded.status(), await uploaded.text()).toBe(202);
       const status = await driver.ticketStatus(trip.uuid);
@@ -349,16 +375,37 @@ test.describe('Driver flows: registration by invite and a three-load job hauled 
         )
         .toBe(`1|${trip.ticketNumber}`);
 
-      const ended = await driver.endHaul(trip.uuid);
-      expect(ended.status(), await ended.text()).toBe(202);
-      await expect
-        .poll(() => hostNumber(`SELECT Status FROM app.Trips WHERE TripUUID = '${trip.uuid}'`), { message: 'TripCompleted reaches the host', ...QUEUE })
-        .toBe(30);
+      const devices = `${phones.begin ?? ''}|${phones.end}`;
+      expect(tripDevices(driversValue, trip.uuid), 'QC-1119: DRIVERS keeps the phone that began and the phone that ended the load').toBe(devices);
+      expect(tripDevices(hostValue, trip.uuid), 'QC-1119: TripStarted and TripCompleted carry the same phones to the host').toBe(devices);
+      expect(ticketDevice(driversValue, trip.ticketUuid), 'QC-1119: DRIVERS keeps the phone that sent the ticket photo').toBe(phones.upload);
+      expect(ticketDevice(hostValue, trip.ticketUuid), 'QC-1119: TicketSubmitted carries that phone to the host').toBe(phones.upload);
       await waitForQueues();
       expect(queuesDrained(), 'both queues are empty after the load').toBe(true);
       expect(hostNumber(`SELECT COUNT(*) FROM app.Trips WHERE OrderAssignmentID_FK = ${job.id}`), 'the host has one trip per hauled load').toBe(load);
     });
   }
+
+  test('DFLOW-24 QC-1119 the device audit script lists the driver for today with both phones and their first and last times', async () => {
+    expect(job.trips.length, 'all loads were hauled').toBe(LOADS);
+    test.skip(!env.localSql, 'needs the local Host database');
+    const audit = spawnSync(
+      'sqlcmd',
+      ['-S', env.localSql!.server, '-d', env.localSql!.database, '-E', '-C', '-I', '-b', '-W', '-s', '|', '-i', DEVICE_AUDIT_SQL],
+      { encoding: 'utf8', env: { ...process.env, FromDate: hostToday(), ToDate: hostToday(), TimeZone: 'Central Standard Time' } },
+    );
+    expect(audit.status, audit.stdout + audit.stderr).toBe(0);
+    const output = audit.stdout;
+    const rows = output.split(/\r?\n/).filter((line) => line.includes(PERSON.email));
+    test.info().annotations.push({ type: 'audit rows', description: rows.join('\n') });
+    const phones = rows.map((line) => line.split('|')[6]);
+    expect(phones, 'one row per phone the driver used today').toEqual(expect.arrayContaining([PHONE_A, PHONE_B]));
+    for (const line of rows) {
+      const cells = line.split('|');
+      expect(Number(cells[5]), 'the driver used more than one phone').toBeGreaterThan(1);
+      expect(cells[7] <= cells[8], 'first time is not after last time').toBe(true);
+    }
+  });
 
   test('DFLOW-16 after the third load Finish Day is 202: the assignment is Complete (5) in DRIVERS and on the host', async () => {
     expect(job.trips.length, 'all loads were hauled').toBe(LOADS);
@@ -493,10 +540,12 @@ test.describe('Driver flows: registration by invite and a three-load job hauled 
     await acceptExtra(extra.reopen);
     extra.reopen.tripUuid = await haulLoad(extra.reopen);
 
-    const reopened = await driver.reopenHaul(extra.reopen.tripUuid);
+    const reopened = await driver.reopenHaul(extra.reopen.tripUuid, undefined, PHONE_B);
     expect(reopened.status(), await reopened.text()).toBe(202);
     expect(driversTrip(extra.reopen.tripUuid), 'DRIVERS trip is Active').toBe(20);
     await expect.poll(() => hostTrip(extra.reopen.tripUuid), { message: 'TripReopened reaches the host', ...QUEUE }).toBe(20);
+    expect(tripDevices(driversValue, extra.reopen.tripUuid), 'QC-1119: reopen clears the phone that ended the load in DRIVERS').toBe('|<null>');
+    expect(tripDevices(hostValue, extra.reopen.tripUuid), 'QC-1119: and on the host').toBe('|<null>');
 
     const early = await driver.finishDay(extra.reopen.uuid);
     expect(early.status(), await early.text()).toBe(409);
@@ -509,9 +558,10 @@ test.describe('Driver flows: registration by invite and a three-load job hauled 
     await expect.poll(() => hostTrip(extra.reopen.tripUuid), { message: 'ProblemReported reaches the host', ...QUEUE }).toBe(40);
     await expect.poll(() => problemNotes(extra.reopen.id), { message: 'the host keeps a Problem trip note', ...QUEUE }).toBe(1);
 
-    const closed = await driver.endHaul(extra.reopen.tripUuid);
+    const closed = await driver.endHaul(extra.reopen.tripUuid, PHONE_B);
     expect(closed.status(), await closed.text()).toBe(202);
     await expect.poll(() => hostTrip(extra.reopen.tripUuid), { message: 'the problem load ends on the host', ...QUEUE }).toBe(30);
+    expect(tripDevices(hostValue, extra.reopen.tripUuid), 'QC-1119: the second End Haul records its phone').toBe(`|${PHONE_B}`);
     await waitForQueues();
   });
 

@@ -53,9 +53,10 @@ export class DriverTicketSubmitApi extends DriverEventsApi {
     super(http, bearer);
   }
 
-  upload(tripUuid: string, file: TicketFile, options: { ticketUuid?: string; sha256?: string } = {}): Promise<APIResponse> {
+  upload(tripUuid: string, file: TicketFile, options: { ticketUuid?: string; sha256?: string; deviceId?: string } = {}): Promise<APIResponse> {
     const headers = this.auth();
     if (options.sha256 !== undefined) headers[CONTENT_HASH_HEADER] = options.sha256;
+    if (options.deviceId !== undefined) headers['X-Device-Id'] = options.deviceId;
     const multipart: Record<string, string | TicketFile> = { file };
     if (options.ticketUuid !== undefined) multipart.TicketUUID = options.ticketUuid;
     return this.http.post(`${baseUrl()}/driver-trip-ticket/upload/${tripUuid}`, { headers, multipart, timeout: 60_000 });
