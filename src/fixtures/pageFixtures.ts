@@ -16,6 +16,7 @@ import { HostReadinessCard, SettingTemplatePage } from '@pages/setting-template.
 import { IdentityBrandingView, IdentityLoginPage, IdentityLogoutPage, IdentityPasswordResetPage, IdentityTwoStepPage } from '@pages/identity-login.page';
 import { AppSignInPage, CommsPage, DispatchOrdersPage, PlanVsLivePage, TicketActivityPage } from '@pages/app.page';
 import { CommsDayPage } from '@pages/comms-day.page';
+import { CommsThreadHeaderPage } from '@pages/comms-layout.page';
 import { DispatchCustomerFilterPage } from '@pages/customer-filter.page';
 import { CommsComposer } from '@pages/comms-send-gate.page';
 import { ForgotPasswordPage, ResetPasswordPage } from '@pages/host-password-link.page';
@@ -120,6 +121,7 @@ type TestFixtures = {
   dispatchOrdersPage: DispatchOrdersPage;
   dispatchCustomerFilterPage: DispatchCustomerFilterPage;
   commsDayPage: CommsDayPage;
+  commsThreadHeaderPage: CommsThreadHeaderPage;
   commsComposer: CommsComposer;
   forgotPasswordPage: ForgotPasswordPage;
   resetPasswordPage: ResetPasswordPage;
@@ -327,6 +329,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await use(new CommsDayPage(page));
   },
   commsComposer: async ({ page }, use) => {
+  commsThreadHeaderPage: async ({ page }, use) => {
+    await use(new CommsThreadHeaderPage(page));
+  },
     await use(new CommsComposer(page));
   },
   forgotPasswordPage: async ({ page }, use) => {
