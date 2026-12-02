@@ -1,7 +1,7 @@
 import { test, expect } from '@fixtures/pageFixtures';
 import { canSeedLocalDb, querySingleValue } from '@utils/localDb';
 
-const WIDTHS = [1298, 1366, 1920];
+const WIDTHS = [1298, 1366, 1440, 1536, 1920];
 
 function pickThread(): { date: string; driverId: string } {
   const row = querySingleValue(`SELECT TOP 1 CONVERT(varchar(10), a.AssignmentDate, 23) + '|' + CAST(a.DriverUserID_FK AS nvarchar(50))
@@ -24,7 +24,7 @@ test.describe('Comms thread header does not overlap the driver details (QC-1151)
       const { date, driverId } = pickThread();
       await page.setViewportSize({ width, height: 777 });
       await commsThreadHeaderPage.open(driverId, date);
-      await expect(commsThreadHeaderPage.statusBadge).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`driverId=${driverId}`));
       await commsThreadHeaderPage.assertNothingOverlaps();
       await commsThreadHeaderPage.assertNameOnOneLine();
       await commsThreadHeaderPage.assertAskAvailabilityArrowAfterLabel();

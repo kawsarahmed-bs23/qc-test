@@ -15,22 +15,18 @@ function intersects(a: Box, b: Box): boolean {
 export class CommsThreadHeaderPage extends BasePage {
   protected readonly path = '/#/dispatch/comms';
   readonly header: Locator;
-  readonly identity: Locator;
   readonly avatar: Locator;
   readonly driverName: Locator;
   readonly driverMeta: Locator;
-  readonly actions: Locator;
   readonly statusBadge: Locator;
   readonly askAvailability: Locator;
 
   constructor(page: Page) {
     super(page);
     this.header = page.locator('.thread-header');
-    this.identity = this.header.locator('> div').first();
     this.avatar = this.header.locator('.driver-avatar');
     this.driverName = this.header.locator('.thread-driver-name');
     this.driverMeta = this.header.locator('.thread-driver-meta');
-    this.actions = this.header.locator('> div').last();
     this.statusBadge = this.header.locator('.thread-status-badge');
     this.askAvailability = page.getByTestId('ask-availability');
   }
@@ -38,6 +34,7 @@ export class CommsThreadHeaderPage extends BasePage {
   async open(driverUserId: string, date: string): Promise<void> {
     await this.page.goto(`${this.path}?driverId=${encodeURIComponent(driverUserId)}&date=${date}`);
     await expect(this.driverName).toBeVisible();
+    await expect(this.statusBadge).toBeVisible();
     await expect(this.askAvailability).toBeVisible();
   }
 
@@ -71,7 +68,7 @@ export class CommsThreadHeaderPage extends BasePage {
       range.selectNodeContents(el);
       return new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
     });
-    expect(lines, 'the driver name is on one line').toBeLessThanOrEqual(1);
+    expect(lines, 'the driver name is on one line').toBe(1);
   }
 
   async assertAskAvailabilityArrowAfterLabel(): Promise<void> {
