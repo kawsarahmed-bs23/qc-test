@@ -126,9 +126,6 @@ test.describe('Host-signed invite links on Identity (QC-914)', { tag: ['@write',
 
     await identityInvitePage.openComplete(accepted!);
     await identityInvitePage.expectSetupComplete(true);
-
-    await identityInvitePage.openComplete(accepted!, 'expired');
-    await identityInvitePage.expectFailed();
   });
 
   test('INV-03 Save Settings without accepting the Terms of Use is refused and creates no account', async ({ identityInvitePage }) => {
@@ -307,5 +304,21 @@ test.describe('Host-signed invite links on Identity (QC-914)', { tag: ['@write',
     await page.context().addCookies([{ name: '.AspNetCore.Culture', value: 'c=es|uic=es', url: env.identityUrl }]);
     await identityInvitePage.open(invite.token);
     await identityInvitePage.passwordRules.expectRuleText('length', `La contraseña debe tener al menos ${policy.requiredLength} caracteres.`);
+  });
+
+  test('INV-14 when the Host refuses an accepted answer (complete page status=expired), the complete page fails and the link then shows the expired-or-used text, not "already accepted" (QC-1153)', async ({
+    identityInvitePage,
+  }) => {
+    test.skip(!accepted, 'INV-01 did not produce an accepted result.');
+
+    await identityInvitePage.openComplete(accepted!, 'expired');
+    await identityInvitePage.expectFailed();
+    expect(
+      queryIdentityDb(`SELECT Data FROM auth.PersistedGrants WHERE [Key] = ${sqlText(`invite:${accepted!.payload.invite}`)} AND Type = 'invite_answer'`),
+      'the answer is marked refused by the Host',
+    ).toBe('refused');
+
+    await identityInvitePage.open(newPerson.link);
+    await identityInvitePage.expectFailed();
   });
 });
