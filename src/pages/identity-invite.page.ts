@@ -38,6 +38,7 @@ export class IdentityInvitePage extends BasePage {
   readonly declineConfirm: Locator;
   readonly goBack: Locator;
   readonly failed: Locator;
+  readonly alreadyAccepted: Locator;
   readonly complete: Locator;
   readonly hostSignIn: Locator;
   readonly driverApp: Locator;
@@ -70,6 +71,7 @@ export class IdentityInvitePage extends BasePage {
     this.declineConfirm = page.locator('#invite-decline-confirm');
     this.goBack = page.locator('#invite-go-back');
     this.failed = page.locator('#invite-failed');
+    this.alreadyAccepted = page.locator('#invite-already-accepted');
     this.complete = page.locator('#invite-complete');
     this.hostSignIn = page.locator('#invite-host-sign-in');
     this.driverApp = page.locator('#invite-driver-app');
@@ -200,21 +202,21 @@ export class IdentityInvitePage extends BasePage {
     await expect(this.setupForm).toBeVisible();
   }
 
-  async expectExistingLogin(email: string, hostName: string, options: { used?: boolean } = {}): Promise<void> {
+  async expectExistingLogin(email: string, hostName: string): Promise<void> {
     await expect(this.email).toHaveText(email);
     await expect(this.existing).toBeVisible();
     await expect(this.setupForm).toHaveCount(0);
     await expect(this.signInToConnect).toHaveText(`Sign in to connect with ${hostName}`);
-    await expect(this.declineLink).toHaveCount(options.used ? 0 : 1);
+    await expect(this.declineLink).toHaveCount(1);
   }
 
   /** GET /invite/accept after sign-in shows a confirm form and redirects nowhere until it is posted. */
-  async expectAcceptQuestion(email: string, hostName: string, options: { used?: boolean } = {}): Promise<void> {
+  async expectAcceptQuestion(email: string, hostName: string): Promise<void> {
     await expect(this.page).toHaveURL((url) => url.href.startsWith(`${env.identityUrl}/invite/accept?`));
     await expect(this.acceptForm).toBeVisible();
     await expect(this.acceptQuestion).toHaveText(`Connect ${email} to ${hostName}?`);
     await expect(this.acceptConfirm).toHaveText('Accept invite');
-    await expect(this.declineLink).toHaveCount(options.used ? 0 : 1);
+    await expect(this.declineLink).toHaveCount(1);
     this.expectNoReturnYet();
   }
 
@@ -222,6 +224,26 @@ export class IdentityInvitePage extends BasePage {
     await expect(this.pageHeading).toHaveText(`Decline the invite from ${hostName}?`);
     await expect(this.declineConfirm).toHaveText('Decline');
     await expect(this.goBack).toHaveText('Go back');
+  }
+
+  /** QC-1153: an accepted link says so and offers sign-in, never the setup form, Accept invite or Decline. */
+  async expectAlreadyAccepted(email: string, hostName: string, withDriverApp: boolean): Promise<void> {
+    await expect(this.page).toHaveURL((url) => url.href.startsWith(`${env.identityUrl}/invite`));
+    await expect(this.pageHeading).toHaveText('Invite already accepted');
+    await expect(this.email).toHaveText(email);
+    await expect(this.alreadyAccepted).toHaveText(`This invitation has already been accepted. Your account is connected to ${hostName}; sign in to continue.`);
+    await expect(this.hostSignIn.getByRole('link')).toBeVisible();
+    if (withDriverApp) {
+      await expect(this.driverApp.getByRole('link')).toHaveAttribute('href', /^https:\/\/drivers(-dev)?\.quarryconnect\.com/);
+    } else {
+      await expect(this.driverApp).toHaveCount(0);
+    }
+    await expect(this.setupForm).toHaveCount(0);
+    await expect(this.signInToConnect).toHaveCount(0);
+    await expect(this.acceptForm).toHaveCount(0);
+    await expect(this.acceptConfirm).toHaveCount(0);
+    await expect(this.declineLink).toHaveCount(0);
+    this.expectNoReturnYet();
   }
 
   async expectFailed(): Promise<void> {

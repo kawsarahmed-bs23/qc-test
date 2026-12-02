@@ -221,33 +221,33 @@ test.describe('Host-signed invite links on Identity (QC-914)', { tag: ['@write',
     await identityInvitePage.expectFailed();
   });
 
-  test('INV-09 a used link cannot be declined, but its login can sign in, confirm and get the same accepted result again', async ({
+  test('INV-09 an accepted link cannot be declined or accepted again: /invite and, after sign-in, /invite/accept say it was already accepted, with no Accept invite button (QC-1153)', async ({
     identityInvitePage,
     identityLoginPage,
   }) => {
     test.skip(!newPerson.sub, 'INV-01 did not use its link.');
     const jti = accepted!.payload.invite;
+    expect(
+      queryIdentityDb(`SELECT Data FROM auth.PersistedGrants WHERE [Key] = ${sqlText(`invite:${jti}`)} AND Type = 'invite_answer'`),
+      'Identity keeps the answer in auth.PersistedGrants, so it outlives a restart',
+    ).toBe('accepted');
+    await identityInvitePage.open(link({ email: emailFor('host-name') }).token);
+    const hostName = await identityInvitePage.hostDisplayName();
     await identityInvitePage.catchReturn(returnUrl);
 
     await identityInvitePage.openDecline(newPerson.link);
     await identityInvitePage.expectFailed();
 
     await identityInvitePage.open(newPerson.link);
-    const hostName = await identityInvitePage.hostDisplayName();
-    await identityInvitePage.expectExistingLogin(newPerson.email, hostName, { used: true });
-    await identityInvitePage.signInToConnect.click();
+    await identityInvitePage.expectAlreadyAccepted(newPerson.email, hostName, true);
+
+    await identityInvitePage.openAccept(newPerson.link);
     await identityLoginPage.expectVisible();
     await identityLoginPage.signIn({ email: newPerson.email, password: newPerson.password });
+    await identityInvitePage.expectAlreadyAccepted(newPerson.email, hostName, true);
 
-    await identityInvitePage.expectAcceptQuestion(newPerson.email, hostName, { used: true });
-    await identityInvitePage.acceptConfirm.click();
-
-    const result = await identityInvitePage.resultAt(returnUrl);
-    await identityInvitePage.expectSignedByIdentity(result);
-    expect(result.payload).toMatchObject({ invite: jti, result: 'accepted', user_type: 'driver', email: newPerson.email });
-    expect(result.payload.sub?.toLowerCase(), 'the same UserUUID as INV-01').toBe(newPerson.sub);
-    expect(accepted!.payload.terms_accepted, 'the first answer for this invite carried the acceptance').toBe('true');
-    expect(result.payload, 'a replay by the existing login returns no acceptance').not.toHaveProperty('terms_accepted');
+    await identityInvitePage.open(newPerson.link);
+    await identityInvitePage.expectAlreadyAccepted(newPerson.email, hostName, true);
   });
 
   test('INV-10 a link whose return_url is not a registered return URL of the Host is refused', async ({ identityInvitePage }) => {
