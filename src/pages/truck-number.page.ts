@@ -15,6 +15,17 @@ export function generatedShortName(name: string): string {
 export const TRUCK_NUMBER_TAKEN = 'Truck number is already used by another truck of this vendor.';
 export const NO_TRUCK_NUMBER = '--';
 
+export interface TruckAddress {
+  name: string;
+  line1: string;
+  city: string;
+  state: string;
+  zip: string;
+}
+
+export const NO_ADDRESS = 'N/A';
+export const FIELD_REQUIRED = 'This field is required.';
+
 export interface TruckSaveAnswer {
   status: number;
   id: number | null;
@@ -107,12 +118,56 @@ export class HostTruckFormPage extends TruckFormPage {
   readonly vendor: Locator;
   readonly locationName: Locator;
   readonly address1: Locator;
+  readonly address2: Locator;
+  readonly city: Locator;
+  readonly state: Locator;
+  readonly zip: Locator;
+  readonly locationPhone: Locator;
 
   constructor(page: Page) {
     super(page, 'Truck Name');
     this.vendor = page.getByRole('combobox', { name: 'Vendor' });
     this.locationName = page.getByRole('textbox', { name: 'Location Name' });
     this.address1 = page.getByRole('textbox', { name: 'Address 1' });
+    this.address2 = page.getByRole('textbox', { name: 'Address 2' });
+    this.city = page.getByRole('textbox', { name: 'City' });
+    this.state = page.getByRole('combobox', { name: 'State' });
+    this.zip = page.getByRole('textbox', { name: 'Zip' });
+    this.locationPhone = page.getByRole('textbox', { name: 'Phone Number' });
+  }
+
+  errorUnder(field: Locator): Locator {
+    return this.page.locator('mat-form-field').filter({ has: field }).locator('mat-error');
+  }
+
+  async fillAddress(address: TruckAddress): Promise<void> {
+    await this.locationName.fill(address.name);
+    await this.address1.fill(address.line1);
+    await this.address1.press('Escape');
+    await this.city.fill(address.city);
+    await this.state.click();
+    await this.page.getByRole('option', { name: address.state, exact: true }).click();
+    await this.zip.fill(address.zip);
+  }
+
+  async clearAddress(): Promise<void> {
+    for (const box of [this.locationName, this.address1, this.address2, this.city, this.zip, this.locationPhone]) await box.clear();
+    await this.state.click();
+    await this.page.getByRole('option').first().click();
+    await expect(this.state).toHaveText('');
+  }
+
+  async expectAddress(address: TruckAddress): Promise<void> {
+    await expect(this.locationName).toHaveValue(address.name);
+    await expect(this.address1).toHaveValue(address.line1);
+    await expect(this.city).toHaveValue(address.city);
+    await expect(this.state).toContainText(address.state);
+    await expect(this.zip).toHaveValue(address.zip);
+  }
+
+  async expectNoAddress(): Promise<void> {
+    for (const box of [this.locationName, this.address1, this.address2, this.city, this.zip, this.locationPhone]) await expect(box).toHaveValue('');
+    await expect(this.state).toHaveText('');
   }
 
   async chooseVendor(name: string): Promise<void> {
@@ -121,20 +176,11 @@ export class HostTruckFormPage extends TruckFormPage {
     await expect(this.vendor).toContainText(name);
   }
 
-  /** Fills the required address card (a new truck has none); the Address 1 autocomplete is closed with Escape. */
-  async fillAddressIfEmpty(name: string, line1: string): Promise<void> {
-    if ((await this.locationName.inputValue()) === '') await this.locationName.fill(name);
-    if ((await this.address1.inputValue()) === '') {
-      await this.address1.fill(line1);
-      await this.address1.press('Escape');
-    }
-  }
-
-  async fill(truck: { vendor?: string; name?: string; number?: string }): Promise<void> {
+  async fill(truck: { vendor?: string; name?: string; number?: string; address?: TruckAddress }): Promise<void> {
     if (truck.vendor) await this.chooseVendor(truck.vendor);
     if (truck.name !== undefined) await this.truckName.fill(truck.name);
     if (truck.number !== undefined) await this.truckNumber.fill(truck.number);
-    await this.fillAddressIfEmpty('E2E QC-922 Yard', '922 Congress Ave');
+    if (truck.address) await this.fillAddress(truck.address);
   }
 }
 
@@ -203,6 +249,10 @@ export class HostTrucksListPage extends TruckListPage {
 
   protected numberCell(truckId: number): Locator {
     return this.row(truckId).locator('td.mat-column-truckNumber');
+  }
+
+  async expectAddress(truckId: number, address: string | RegExp): Promise<void> {
+    await expect(this.row(truckId).locator('td.mat-column-location')).toHaveText(address);
   }
 }
 
