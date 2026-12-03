@@ -6,6 +6,7 @@ import { FIELD_REQUIRED, NO_ADDRESS, type TruckAddress } from '@pages/truck-numb
 
 const TRUCK = 'E2E QC-1121 Yard Truck';
 const YARD: TruckAddress = { name: 'E2E QC-1121 Yard', line1: '1121 Congress Ave', city: 'Austin', state: 'Texas', zip: '78701' };
+const CUSTOMER = 'E2E QC-1121 Billing Customer';
 const MOVED: TruckAddress = { name: 'E2E QC-1121 New Yard', line1: '1122 Lamar Blvd', city: 'Austin', state: 'Texas', zip: '78703' };
 
 function sqlText(value: string): string {
@@ -28,6 +29,24 @@ function yardLinks(truckId: number): string | null {
      WHERE oa.OrganisationID_FK = ${truckId} AND oa.Active = 1`,
   );
 }
+
+function billingLinks(customerId: number): string | null {
+  return value(
+    `SELECT CONCAT(SUM(CASE WHEN oa.IsCurrent = 1 THEN 1 ELSE 0 END), '|', SUM(CASE WHEN oa.IsCurrent = 0 THEN 1 ELSE 0 END))
+     FROM app.OrganisationAddresses oa JOIN app.List_AddressTypes t ON t.AddressTypeID = oa.AddressTypeID_FK AND t.AddressTypeName = N'Billing'
+     WHERE oa.OrganisationID_FK = ${customerId} AND oa.Active = 1`,
+  );
+}
+
+const EMPTY_LOCATION = {
+  organisationLocationName: '',
+  organisationLocationAddr1: '',
+  organisationLocationAddr2: '',
+  organisationLocationCity: '',
+  organisationLocationState: '',
+  organisationLocationZip: '',
+  organisationLocationPhone: '',
+};
 
 function currentYardLine1(truckId: number): string | null {
   return value(
@@ -168,5 +187,43 @@ test.describe('Truck address is all or nothing, and clearing it on Edit removes 
     await hostTrucksListPage.expectAddress(truckId, new RegExp(MOVED.line1));
     await hostTruckFormPage.open(truckId);
     await hostTruckFormPage.expectAddress(MOVED);
+  });
+  test('TADDR-04 Edit Customer with every address box emptied removes its Billing address instead of saving a blank one named Main', async ({
+    playwright,
+  }) => {
+    const context = await playwright.request.newContext({ ignoreHTTPSErrors: env.ignoreHttpsErrors });
+    try {
+      const admin = new ChangeProposalsApi(context);
+      await admin.signIn(env.appAdmin!.email, env.appAdmin!.password);
+      const blank = (await admin.customerCreateModel()).data!;
+      const created = await admin.saveCustomerCreate({
+        ...blank,
+        organisationName: CUSTOMER,
+        location: {
+          ...((blank.location as Record<string, unknown>) ?? {}),
+          ...EMPTY_LOCATION,
+          organisationLocationAddr1: YARD.line1,
+          organisationLocationCity: YARD.city,
+          organisationLocationState: 'TX',
+          organisationLocationZip: YARD.zip,
+        },
+      });
+      expect(created.status, created.text).toBe(201);
+      const customerId = orgId(CUSTOMER);
+      expect(customerId).toBeGreaterThan(0);
+      expect(billingLinks(customerId), 'current|superseded Billing links').toBe('1|0');
+
+      const model = (await admin.customerEditModel(customerId)).data!;
+      expect((model.location as Record<string, unknown>).organisationLocationAddr1).toBe(YARD.line1);
+      const saved = await admin.saveCustomerEdit({ ...model, location: { ...(model.location as Record<string, unknown>), ...EMPTY_LOCATION } });
+      expect(saved.status, saved.text).toBe(200);
+      expect(billingLinks(customerId), 'the Billing link is closed').toBe('0|1');
+
+      const reloaded = (await admin.customerEditModel(customerId)).data!;
+      const location = (reloaded.location ?? {}) as Record<string, unknown>;
+      for (const field of Object.keys(EMPTY_LOCATION)) expect(location[field] ?? '', field).toBe('');
+    } finally {
+      await context.dispose();
+    }
   });
 });

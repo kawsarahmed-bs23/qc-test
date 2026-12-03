@@ -1,5 +1,5 @@
--- QC-1121: removes the 'E2E QC-1121 %' trucks the truck-address cases (tests/app/truck-address.spec.ts) create in the host
--- database, with their TruckSettings row, every address row and link the truck form saved for them, and their location row.
+-- QC-1121: removes the 'E2E QC-1121 %' trucks and customers the truck-address cases (tests/app/truck-address.spec.ts) create in the host
+-- database, with their TruckSettings or CustomerSettings row, every address row and link the truck form saved for them, and their location row.
 -- Prints 'REMOVED left=<n>' with the number of 'E2E QC-1121 %' organisations still there (0 when clean).
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -18,6 +18,7 @@ DELETE app.Addresses WHERE AddressID IN (SELECT Id FROM @OrgAddresses)
   AND NOT EXISTS (SELECT 1 FROM app.JobAddresses ja WHERE ja.AddressID_FK = app.Addresses.AddressID);
 DELETE auth.OrganisationLocations WHERE OrganisationIdFk IN (SELECT Id FROM @Orgs);
 DELETE app.TruckSettings WHERE OrganisationID_FK IN (SELECT Id FROM @Orgs);
+DELETE app.CustomerSettings WHERE OrganisationID_FK IN (SELECT Id FROM @Orgs);
 DELETE auth.Organisations WHERE OrganisationID IN (SELECT Id FROM @Orgs);
 
 COMMIT TRANSACTION;

@@ -86,6 +86,22 @@ export class ChangeProposalsApi extends NotifyBySmsApi {
     return this.post(`/api/${area}/truck-edit`, model);
   }
 
+  customerCreateModel(): Promise<HostAnswer<Record<string, unknown>>> {
+    return this.get('/api/organisation/customer-create');
+  }
+
+  saveCustomerCreate(model: Record<string, unknown>): Promise<HostAnswer<Record<string, unknown>>> {
+    return this.post('/api/organisation/customer-create', model);
+  }
+
+  customerEditModel(customerId: number): Promise<HostAnswer<Record<string, unknown>>> {
+    return this.get(`/api/organisation/customer-edit/${customerId}`);
+  }
+
+  saveCustomerEdit(model: Record<string, unknown>): Promise<HostAnswer<Record<string, unknown>>> {
+    return this.post('/api/organisation/customer-edit', model);
+  }
+
   /** Saves a truck with a new number the way the Edit Truck form does; Manage Trucks also needs a location, so a blank one is filled. */
   async editTruckNumber(area: 'organisation' | 'vendor', truckId: number, truckNumber: string): Promise<HostAnswer<Record<string, unknown>>> {
     const model = await this.truckEditModel(area, truckId);
