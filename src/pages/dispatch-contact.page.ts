@@ -245,6 +245,9 @@ abstract class OrganisationUsersPage extends BasePage {
   readonly associatedUsers: Locator;
   readonly locationName: Locator;
   readonly address1: Locator;
+  readonly city: Locator;
+  readonly state: Locator;
+  readonly zip: Locator;
   readonly save: Locator;
   /** The same Save button found by its loader's `text` attribute, since its accessible name is hidden while it saves. */
   readonly saveButton: Locator;
@@ -256,6 +259,9 @@ abstract class OrganisationUsersPage extends BasePage {
     this.associatedUsers = page.getByRole('combobox', { name: 'Associated Users' });
     this.locationName = page.getByRole('textbox', { name: 'Location Name' });
     this.address1 = page.getByRole('textbox', { name: 'Address 1' });
+    this.city = page.getByRole('textbox', { name: 'City' });
+    this.state = page.getByRole('combobox', { name: 'State' });
+    this.zip = page.getByRole('textbox', { name: 'Zip' });
     this.save = page.getByRole('button', { name: 'Save', exact: true });
     this.saveButton = page.locator('form button').filter({ has: page.locator('app-button-loader[text="Save"]') });
     this.moveDialog = new MoveUserDialog(page);
@@ -298,6 +304,12 @@ abstract class OrganisationUsersPage extends BasePage {
       await this.address1.fill(line1);
       await this.address1.press('Escape');
     }
+    if ((await this.city.inputValue()) === '') await this.city.fill('Austin');
+    if (((await this.state.textContent()) ?? '').trim() === '') {
+      await this.state.click();
+      await this.page.getByRole('option', { name: 'Texas', exact: true }).click();
+    }
+    if ((await this.zip.inputValue()) === '') await this.zip.fill('78701');
   }
 
   saveRequest(): Promise<import('@playwright/test').Response> {
