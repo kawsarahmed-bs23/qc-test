@@ -17,6 +17,7 @@ const FULL: Record<Name, string> = {
   bee: 'E2E QC-910 Bee',
 };
 const ALPHA_PHONE = '5125559101';
+const BEE_TO_VENDOR = 'E2E QC-910 Bee is a user of Vendor E2E QC-910 Vendor B. Adding them to this Vendor removes them from that Vendor.';
 const ORG_CACHE = { timeout: 120_000, intervals: [5_000] };
 
 function email(name: Name): string {
@@ -298,83 +299,82 @@ test.describe('Vendor Dispatch Contact and the move warning between a Vendor and
     expect((await admin.api.vendorEdit(vendorB)).data).toMatchObject({ dispatchContactUserId: null, dispatchContactName: null });
   });
 
-  test('DCON-08 Edit Vendor warns before saving a user who is on another Truck; Cancel sends nothing and the user stays where they were', async () => {
+  test('DCON-08 Edit Vendor offers only Vendor-role users: a Truck Driver is not offered, a user of another Vendor is, with a move warning; Cancel sends nothing', async () => {
     setContact(vendorA, 'alpha');
     const organisations = ((await admin.api.vendorEdit(vendorA)).data?.availableUserOrganisations ?? []) as Record<string, unknown>[];
-    expect(organisations.find((o) => o.userId === id.mover)).toMatchObject({
-      organisationId: truckB,
-      organisationShortName: 'E2E910TB',
-      organisationType: 'Truck',
-    });
+    expect(
+      organisations.find((o) => o.userId === id.mover),
+      'a Truck Driver is not offered (QC-991)',
+    ).toBeUndefined();
+    expect(
+      organisations.find((o) => o.userId === id.driver),
+      'a Truck Driver is not offered (QC-991)',
+    ).toBeUndefined();
+    expect(organisations.find((o) => o.userId === id.bee)).toMatchObject({ organisationId: vendorB, organisationType: 'Vendor' });
 
     const page = admin.editVendor;
     await page.open(vendorA);
-    await page.addAssociatedUser(FULL.mover);
+    await page.expectAssociatedUserOptions([FULL.bee], [FULL.mover, FULL.driver]);
+    await page.addAssociatedUser(FULL.bee);
     await page.fillAddressIfEmpty('E2E QC-910 Yard', '910 Congress Ave');
     const saves = page.countSaves();
     await page.save.click();
-    await page.moveDialog.expectMove('Vendor', `${FULL.mover} is on Truck ${truckLabel(truckB)}. Adding them to this Vendor removes them from that Truck.`);
+    await page.moveDialog.expectMove('Vendor', BEE_TO_VENDOR);
     await page.moveDialog.cancel.click();
     await expect(page.moveDialog.root).toHaveCount(0);
     await expect(page.save).toBeEnabled();
     expect(saves(), 'Cancel sends no vendor-edit POST').toBe(0);
-    expect(organisationOf('mover'), 'the mover is still on Truck B').toBe(truckB);
+    expect(organisationOf('bee'), 'bee is still a user of Vendor B').toBe(vendorB);
     expect(contactOf(vendorA)).toBe(id.alpha);
   });
 
-  test('DCON-09 "Move and save" on Edit Vendor moves the Truck user into the Vendor and leaves the dispatch and billing contacts alone', async () => {
+  test(`DCON-09 "Move and save" on Edit Vendor moves a user of another Vendor in, clears that Vendor's dispatch contact, and leaves this Vendor's contacts alone`, async () => {
     setContact(vendorA, 'alpha');
-    const page = admin.editVendor;
-    await page.open(vendorA);
-    await page.addAssociatedUser(FULL.mover);
-    await page.fillAddressIfEmpty('E2E QC-910 Yard', '910 Congress Ave');
-    await page.save.click();
-    await page.moveDialog.expectMove('Vendor', `${FULL.mover} is on Truck ${truckLabel(truckB)}. Adding them to this Vendor removes them from that Truck.`);
-    const saved = page.saveRequest();
-    await page.moveDialog.moveAndSave.click();
-    const response = await saved;
-    expect(response.status(), `POST vendor-edit ${await response.text()}`).toBe(200);
-    await page.toasts.expectSuccess('Vendor updated successfully!');
+    setContact(vendorB, 'bee');
+    try {
+      const page = admin.editVendor;
+      await page.open(vendorA);
+      await page.addAssociatedUser(FULL.bee);
+      await page.fillAddressIfEmpty('E2E QC-910 Yard', '910 Congress Ave');
+      await page.save.click();
+      await page.moveDialog.expectMove('Vendor', BEE_TO_VENDOR);
+      const saved = page.saveRequest();
+      await page.moveDialog.moveAndSave.click();
+      const response = await saved;
+      expect(response.status(), `POST vendor-edit ${await response.text()}`).toBe(200);
+      await page.toasts.expectSuccess('Vendor updated successfully!');
 
-    expect(organisationOf('mover'), 'the mover now belongs to Vendor A').toBe(vendorA);
-    expect(rolesOf('mover')).toBe('Vendor');
-    expect(contactOf(vendorA)).toBe(id.alpha);
-    expectBillingUntouched();
+      expect(organisationOf('bee'), 'bee now belongs to Vendor A').toBe(vendorA);
+      expect(rolesOf('bee')).toBe('Vendor');
+      expect(contactOf(vendorB), "moving the contact away clears Vendor B's dispatch contact").toBeNull();
+      expect(contactOf(vendorA)).toBe(id.alpha);
+      expectBillingUntouched();
+    } finally {
+      value(`UPDATE auth.Users SET OrganisationIdFk = ${vendorB} WHERE Id = N'${id.bee}'`);
+      setContact(vendorB, null);
+    }
   });
 
-  test("DCON-10 Edit Truck warns before taking a Vendor's user; Cancel changes nothing, and Move and save moves them and clears that Vendor's dispatch contact", async () => {
-    setContact(vendorB, 'bee');
-    const line = `${FULL.bee} is a user of Vendor E2E QC-910 Vendor B. Adding them to this Truck removes them from that Vendor.`;
+  test("DCON-10 Edit Truck's Driver list holds only the Vendor's Drivers, and taking a Driver from another Truck warns first; Cancel changes nothing", async () => {
     const page = admin.editTruck;
-
     await page.open(truckA);
-    await page.addAssociatedUser(FULL.bee);
-    await page.fillAddressIfEmpty('E2E QC-910 Truck Yard', '910 Congress Ave');
+    await page.expectDriverOptions(['No Driver', FULL.driver]);
+
+    await page.open(truckB);
+    await expect(page.driver).toContainText(FULL.mover);
+    await page.chooseVendor('E2E QC-910 Vendor A', vendorA);
+    await page.chooseDriver(FULL.driver);
     const saves = page.countSaves();
     await page.save.click();
-    await page.moveDialog.expectMove('Truck', line);
+    await page.moveDialog.expectMove('Truck', `${FULL.driver} is on Truck ${truckLabel(truckA)}. Adding them to this Truck removes them from that Truck.`);
     await page.moveDialog.cancel.click();
     await expect(page.moveDialog.root).toHaveCount(0);
     expect(saves(), 'Cancel sends no truck-edit POST').toBe(0);
-    expect(organisationOf('bee')).toBe(vendorB);
-    expect(contactOf(vendorB), "Cancel keeps Vendor B's contact").toBe(id.bee);
-
-    await page.open(truckA);
-    await page.addAssociatedUser(FULL.bee);
-    await page.fillAddressIfEmpty('E2E QC-910 Truck Yard', '910 Congress Ave');
-    await page.save.click();
-    await page.moveDialog.expectMove('Truck', line);
-    const saved = page.saveRequest();
-    await page.moveDialog.moveAndSave.click();
-    const response = await saved;
-    expect(response.status(), `POST truck-edit ${await response.text()}`).toBe(200);
-    await page.toasts.expectSuccess('Truck updated successfully!');
-
-    expect(organisationOf('bee'), 'bee now drives Truck A').toBe(truckA);
-    expect(rolesOf('bee')).toBe('Driver');
-    expect(contactOf(vendorB), "moving the contact away clears Vendor B's dispatch contact").toBeNull();
-    expect(organisationOf('driver'), "Truck A's own driver stays").toBe(truckA);
-    expectBillingUntouched();
+    expect(organisationOf('driver'), 'the driver stays on Truck A').toBe(truckA);
+    expect(organisationOf('mover'), 'the mover stays on Truck B').toBe(truckB);
+    expect(Number(value(`SELECT ParentOrganisationIdFk FROM auth.Organisations WHERE OrganisationID = ${truckB}`)), 'Truck B stays with Vendor B').toBe(
+      vendorB,
+    );
   });
 
   test('DCON-11 a Vendor-only assignment for a Vendor with no dispatch contact is refused by the API, and the SMS preview says why', async () => {
@@ -623,17 +623,17 @@ test.describe('Vendor Dispatch Contact and the move warning between a Vendor and
     setContact(vendorA, 'alpha');
     const page = admin.editVendor;
     await page.open(vendorA);
-    await page.addAssociatedUser(FULL.driver);
+    await page.addAssociatedUser(FULL.bee);
     await page.fillAddressIfEmpty('E2E QC-910 Yard', '910 Congress Ave');
     const saves = page.countSaves();
     await page.doubleSubmit();
-    await page.moveDialog.expectMove('Vendor', `${FULL.driver} is on Truck ${truckLabel(truckA)}. Adding them to this Vendor removes them from that Truck.`);
+    await page.moveDialog.expectMove('Vendor', BEE_TO_VENDOR);
     await expect(page.moveDialog.root, 'exactly one move dialog').toHaveCount(1);
     await expect(page.saveButton).toBeDisabled();
     await page.moveDialog.cancel.click();
     await expect(page.moveDialog.root).toHaveCount(0);
     await expect(page.saveButton).toBeEnabled();
     expect(saves(), 'Cancel sends no vendor-edit POST').toBe(0);
-    expect(organisationOf('driver'), 'the driver is still on Truck A').toBe(truckA);
+    expect(organisationOf('bee'), 'bee is still a user of Vendor B').toBe(vendorB);
   });
 });

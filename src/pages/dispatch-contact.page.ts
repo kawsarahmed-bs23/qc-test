@@ -235,7 +235,7 @@ export class MoveUserDialog {
     await expect(this.root).toBeVisible();
     await expect(this.root.getByRole('heading', { name: `Move this user to this ${target}?` })).toBeVisible();
     await expect(this.root.getByText(MOVE_MESSAGE)).toBeVisible();
-    await expect(this.items).toHaveText([line, DISPATCH_CONTACT_HINT]);
+    await expect(this.items).toHaveText(target === 'Vendor' ? [line, DISPATCH_CONTACT_HINT] : [line]);
   }
 }
 
@@ -285,6 +285,13 @@ abstract class OrganisationUsersPage extends BasePage {
       button.click();
       button.click();
     });
+  }
+
+  async expectAssociatedUserOptions(offered: string[], notOffered: string[]): Promise<void> {
+    await this.associatedUsers.click();
+    for (const name of offered) await expect(this.page.getByRole('option', { name })).toHaveCount(1);
+    for (const name of notOffered) await expect(this.page.getByRole('option', { name })).toHaveCount(0);
+    await this.page.keyboard.press('Escape');
   }
 
   async addAssociatedUser(option: string | RegExp): Promise<void> {
@@ -351,11 +358,41 @@ export class EditVendorDispatchPage extends OrganisationUsersPage {
   }
 }
 
-/** Edit Truck (`#/admin/truck/<id>`): Associated Users and the move warning. */
+/** Edit Truck (`#/admin/truck/<id>`): the Vendor, the one Driver (QC-982) and the move warning. */
 export class EditTruckDispatchPage extends OrganisationUsersPage {
   protected readonly path = '/#/admin/truck';
   protected readonly editApi = 'truck-edit';
   protected readonly nameLabel = 'Truck Name';
+  readonly vendor: Locator;
+  readonly driver: Locator;
+
+  constructor(page: Page) {
+    super(page);
+    this.vendor = page.getByRole('combobox', { name: 'Vendor' });
+    this.driver = page.getByRole('combobox', { name: 'Driver' });
+  }
+
+  async chooseVendor(name: string, vendorId: number): Promise<void> {
+    const drivers = this.page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new RegExp(`/api/organisation/truck-drivers/${vendorId}$`).test(new URL(r.url()).pathname),
+    );
+    await this.vendor.click();
+    await this.page.getByRole('option', { name, exact: true }).click();
+    expect((await drivers).status(), 'GET truck-drivers').toBe(200);
+    await expect(this.vendor).toContainText(name);
+  }
+
+  async expectDriverOptions(names: string[]): Promise<void> {
+    await this.driver.click();
+    await expect(this.page.getByRole('option')).toHaveText(names);
+    await this.page.keyboard.press('Escape');
+  }
+
+  async chooseDriver(name: string): Promise<void> {
+    await this.driver.click();
+    await this.page.getByRole('option', { name, exact: true }).click();
+    await expect(this.driver).toContainText(name);
+  }
 }
 
 /**
