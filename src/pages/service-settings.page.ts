@@ -145,12 +145,9 @@ export class ServiceSettingsPage extends BasePage {
     await expect(this.row(key).locator(`[data-list-item="${value}"]`)).toHaveCount(0);
   }
 
-  secretState(key: string): Locator {
-    return this.row(key).locator('[data-testid="secret-state"]');
-  }
-
-  secretReplace(key: string): Locator {
-    return this.row(key).locator('[data-testid="secret-replace"]');
+  /** The eye button inside a secret's box (QC-1176): shows the full value, and masks it again. */
+  secretToggle(key: string): Locator {
+    return this.row(key).locator('[data-testid="secret-toggle"]');
   }
 
   secretClear(key: string): Locator {

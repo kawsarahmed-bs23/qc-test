@@ -405,11 +405,12 @@ export class HostEnvironmentPage {
   }
 
   secretInputs(): Locator {
-    return this.page.locator('[data-setting-id][data-key] input[type="password"]');
+    return this.page.locator('[data-setting-id][data-key] app-secret-input input');
   }
 
+  /** Rows whose value is a secret (QC-1176): masked in app-secret-input, with the eye button to reveal it. */
   secretFields(): Locator {
-    return this.rows().filter({ has: this.page.locator('input[type="password"]') });
+    return this.rows().filter({ has: this.page.locator('app-secret-input') });
   }
 
   async setValue(key: string, value: string): Promise<void> {

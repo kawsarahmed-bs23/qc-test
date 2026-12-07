@@ -97,7 +97,7 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
     if (mark) removeChangeLogsSince(mark, adminAccount()!.email);
   });
 
-  test('REC-01 opening Environment takes host-only rows and missing secrets into HOST_MASTER, and neither the page nor the Admin API shows a secret (QC-745: template keys need no host row)', async ({
+  test('REC-01 opening Environment takes host-only rows and missing secrets into HOST_MASTER, and the page and the Admin API carry each secret in full, masked on the page (QC-745: template keys need no host row; QC-1176)', async ({
     page,
     request,
     targetHost,
@@ -135,21 +135,26 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
     expect(await environment.rows().count(), 'one row per template key plus each host row the template lacks').toBe(expectedRows);
     expect(await environment.secretInputs().count()).toBe(sensitive);
     for (const secret of await environment.secretInputs().all()) {
-      await expect(secret).toHaveValue('');
+      await expect(secret, 'a secret loads masked (QC-1176)').toHaveAttribute('type', 'password');
     }
     await expect(page.locator('#environment-saved-copy')).toHaveCount(0);
 
     const secretHashes = hostSecretHashes();
     expect(secretHashes.length).toBeGreaterThan(0);
-    const shownOnPage = await page.evaluate(() => {
+    // QC-1176: each secret sits in full in its masked input, and nowhere else on the page (no text, no value attribute).
+    const inInputs = await environment.secretInputs().evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
+    const elsewhere = await page.evaluate(() => {
       const texts: string[] = [];
-      document.querySelectorAll('input, textarea').forEach((el) => texts.push((el as HTMLInputElement).value));
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node.textContent ?? '');
       document.querySelectorAll('[value]').forEach((el) => texts.push(el.getAttribute('value') ?? ''));
       return texts;
     });
-    expect(secretsFoundIn(shownOnPage, secretHashes), 'no secret value is on the page').toEqual([]);
+    const keysIn = (found: string[]) => [...new Set(found.map((entry) => entry.split(' at ')[0]))].sort();
+    expect(keysIn(secretsFoundIn(inInputs, secretHashes)), 'every secret loads in full into its masked input').toEqual(
+      [...new Set(secretHashes.map((secret) => secret.key))].sort(),
+    );
+    expect(secretsFoundIn(elsewhere, secretHashes), 'no secret value is shown as text').toEqual([]);
 
     test.skip(!canUseAdminApi(), 'ADMIN_API_URL is not set.');
     const view = await AdminApi.asAdmin(request).get(`/hosts/${targetHost.uuid}/environment`);
@@ -164,11 +169,13 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
         expect(setting.settingUuid, setting.configurationKey).toMatch(GUID);
         expect(Object.keys(setting), setting.configurationKey).not.toContain('environmentSettingId');
         if (setting.isSensitive) {
-          expect(setting.value, `${setting.configurationKey} value`).toBeNull();
-          expect(setting.hostValue, `${setting.configurationKey} hostValue`).toBeNull();
+          expect(setting.hasValue, `${setting.configurationKey} value is sent in full (QC-1176)`).toBe(!!setting.value);
+          expect(setting.hostValue, `${setting.configurationKey} hostValue (drift stays key-only)`).toBeNull();
         }
       }
-      expect(secretsFoundIn(body, secretHashes), 'no secret value is in the Admin API response').toEqual([]);
+      expect(keysIn(secretsFoundIn(body, secretHashes)), 'every secret value is in the Admin API response (QC-1176)').toEqual(
+        [...new Set(secretHashes.map((secret) => secret.key))].sort(),
+      );
     }
   });
 
@@ -459,7 +466,7 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
     await expect(environment.driftCard).toHaveCount(0);
     await expect(environment.secretInputs(), "the host's own secret plus the template's sensitive keys").toHaveCount(1 + sensitiveTemplateCount());
     for (const secret of await environment.secretInputs().all()) {
-      await expect(secret).toHaveValue('');
+      await expect(secret, 'a secret loads masked (QC-1176)').toHaveAttribute('type', 'password');
     }
 
     await environment.setValue(NO_API_SETTING, '8');

@@ -99,7 +99,7 @@ test.describe('HOST_MASTER copy of host features and environment (QC-737, Angula
     expect(secretInputs).toBe(settings.filter((s) => s.isSensitive).length);
     expect(secretsDifferingFromHost(id) === 0, 'each stored secret equals the host value').toBe(true);
     for (const secret of await environment.secretInputs().all()) {
-      await expect(secret).toHaveValue('');
+      await expect(secret, 'a secret loads masked (QC-1176)').toHaveAttribute('type', 'password');
     }
 
     await expect(environment.input(SAFE_SETTING.key), 'the page shows the HOST_MASTER override or the template default').toHaveValue(
@@ -172,9 +172,9 @@ test.describe('HOST_MASTER copy of host features and environment (QC-737, Angula
         await environment.reveal('E2E:ProbeSecret');
         await expect(environment.secretInputs(), "the host's own secret plus the template's sensitive keys").toHaveCount(1 + sensitiveTemplateCount());
         for (const secret of await environment.secretInputs().all()) {
-          await expect(secret).toHaveValue('');
+          await expect(secret, 'a secret loads masked (QC-1176)').toHaveAttribute('type', 'password');
         }
-        await expect(environment.hint('E2E:ProbeSecret')).toHaveText(/^\s*Set\s*$/);
+        await expect(environment.field('E2E:ProbeSecret').locator('[data-testid="secret-toggle"]')).toBeVisible();
         expect(await page.content()).not.toContain('e2e-qc744-made-up-secret');
       } finally {
         runMasterSeedScript('master-qc744-host.remove.sql');

@@ -72,7 +72,9 @@ test.describe('Service settings for the Drivers API and Identity (QC-1000)', { t
     await expect(shell.heading).toHaveText('Identity settings');
   });
 
-  test('SSET-02 GET api/service-settings returns every key with its flags, sends no secret value, and an unknown service is 404', async ({ request }) => {
+  test('SSET-02 GET api/service-settings returns every key with its flags, sends secrets in full with no-store, and an unknown service is 404', async ({
+    request,
+  }) => {
     const api = new ServiceSettingsApi(AdminApi.asAdmin(request));
     for (const service of ['drivers-api', 'identity'] as ServiceSlug[]) {
       const result = await api.get(service);
@@ -83,8 +85,10 @@ test.describe('Service settings for the Drivers API and Identity (QC-1000)', { t
       expect(settings).toHaveLength(SERVICE_SETTING_COUNTS[service].total);
       const secrets = settings.filter((setting) => setting.isSensitive);
       expect(secrets).toHaveLength(SERVICE_SETTING_COUNTS[service].secrets);
+      expect(result.headers['cache-control'], 'secrets in the response are never cached').toContain('no-store');
       for (const secret of secrets) {
-        expect(secret.value, `${secret.key} value is never sent`).toBeNull();
+        expect(secret.hasValue, `${secret.key} value is sent in full (QC-1176)`).toBe(!!secret.value);
+        if (canUseMasterDb()) expect(secret.value === storedValue(service, secret.key), `${secret.key} matches HOST_MASTER`).toBe(true);
       }
       for (const setting of settings) {
         expect(Object.keys(setting).sort()).toEqual(
@@ -178,7 +182,7 @@ test.describe('Service settings for the Drivers API and Identity (QC-1000)', { t
   );
 
   test(
-    'SSET-05 a secret is set and cleared on the page, is never shown or sent back, survives a save of its group without being retyped, and is logged without its value',
+    'SSET-05 a secret is set on the page, loads masked with an eye that shows it, survives a save of its group without being resent, is cleared, and is logged without its value',
     { tag: '@write' },
     async ({ page, shell, request }) => {
       test.skip(!canUseMasterDb(), 'Needs HOST_MASTER (MASTER_SQL_DATABASE) to check the stored secret.');
@@ -189,38 +193,56 @@ test.describe('Service settings for the Drivers API and Identity (QC-1000)', { t
       const since = lastChangeLogId();
       const actor = adminAccount()!.email;
       const settings = new ServiceSettingsPage(page);
+      const saves: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'PUT' && r.url().includes('/api/service-settings/')) saves.push(r.postData() ?? '');
+      });
 
       try {
         await settings.open('drivers-api');
         await settings.expand('Push');
-        await expect(settings.secretState(EXPO_TOKEN)).toHaveText('Not set');
+        await expect(settings.input(EXPO_TOKEN)).toHaveValue('');
+        await expect(settings.secretToggle(EXPO_TOKEN)).toBeVisible();
         await expect(settings.secretClear(EXPO_TOKEN)).toHaveCount(0);
-        await settings.secretReplace(EXPO_TOKEN).click();
         await expect(settings.input(EXPO_TOKEN)).toHaveAttribute('type', 'password');
+        await expect(settings.input(EXPO_TOKEN)).toHaveAttribute('autocomplete', 'new-password');
         await settings.input(EXPO_TOKEN).fill(probe);
+        await settings.secretToggle(EXPO_TOKEN).click();
+        await expect(settings.input(EXPO_TOKEN)).toHaveAttribute('type', 'text');
         await settings.save('Push');
         await shell.expectStatus('Settings saved.');
 
-        await expect(settings.secretState(EXPO_TOKEN)).toHaveText('Set');
-        await expect(settings.input(EXPO_TOKEN)).toHaveCount(0);
         expect(storedValue('drivers-api', EXPO_TOKEN)).toBe(probe);
-        const fromApi = await api.setting('drivers-api', EXPO_TOKEN);
-        expect(fromApi).toMatchObject({ value: null, hasValue: true });
-        expect((await AdminApi.asAdmin(request).get('/service-settings/drivers-api')).text).not.toContain(probe);
-
-        await settings.toggle(PUSH_ENABLED).click();
-        await settings.save('Push');
-        await shell.expectStatus('Settings saved.');
-        expect(storedValue('drivers-api', EXPO_TOKEN), 'saving the group without retyping keeps the secret').toBe(probe);
+        await expect(settings.input(EXPO_TOKEN), 'a save masks the field again').toHaveAttribute('type', 'password');
+        await expect(settings.input(EXPO_TOKEN)).toHaveValue(probe);
+        expect(await api.setting('drivers-api', EXPO_TOKEN)).toMatchObject({ value: probe, hasValue: true });
 
         await settings.open('drivers-api');
         await settings.expand('Push');
-        await expect(settings.root).not.toContainText(probe);
+        await expect(settings.input(EXPO_TOKEN), 'a reload starts masked').toHaveAttribute('type', 'password');
+        await expect(settings.input(EXPO_TOKEN)).toHaveValue(probe);
+        await expect(settings.secretToggle(EXPO_TOKEN)).toHaveAttribute('aria-label', 'Show value');
+        await settings.secretToggle(EXPO_TOKEN).click();
+        await expect(settings.input(EXPO_TOKEN)).toHaveAttribute('type', 'text');
+        await expect(settings.secretToggle(EXPO_TOKEN)).toHaveAttribute('aria-label', 'Hide value');
+        await expect(settings.secretToggle(EXPO_TOKEN)).toHaveAttribute('aria-pressed', 'true');
+        await settings.secretToggle(EXPO_TOKEN).press('Space');
+        await expect(settings.input(EXPO_TOKEN)).toHaveAttribute('type', 'password');
+
+        saves.length = 0;
+        await settings.toggle(PUSH_ENABLED).click();
+        await settings.save('Push');
+        await shell.expectStatus('Settings saved.');
+        expect(saves).toHaveLength(1);
+        expect(saves[0], 'an untouched secret is not sent').not.toContain(probe);
+        expect(storedValue('drivers-api', EXPO_TOKEN), 'saving the group without touching the secret keeps it').toBe(probe);
+
         await settings.secretClear(EXPO_TOKEN).click();
         await expect(settings.confirmDialog.title).toHaveText('Clear expo access token?');
         await settings.confirmDialog.accept();
         await shell.expectStatus('Settings saved.');
-        await expect(settings.secretState(EXPO_TOKEN)).toHaveText('Not set');
+        await expect(settings.input(EXPO_TOKEN)).toHaveValue('');
+        await expect(settings.secretClear(EXPO_TOKEN)).toHaveCount(0);
         expect(storedValue('drivers-api', EXPO_TOKEN)).toBeNull();
 
         const rows = activity('drivers-api', since);
