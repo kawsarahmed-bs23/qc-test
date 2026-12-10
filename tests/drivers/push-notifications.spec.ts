@@ -1,5 +1,15 @@
 import { test, expect } from '@fixtures/pageFixtures';
-import { canSeedLocalDb, canUseDriversDb, driversColumns, queryDriversDb, querySingleValue, runDriversSeedScript, runSeedScript } from '@utils/localDb';
+import {
+  canSeedLocalDb,
+  canUseDriversDb,
+  canUseMasterDb,
+  driversColumns,
+  queryDriversDb,
+  queryMasterDb,
+  querySingleValue,
+  runDriversSeedScript,
+  runSeedScript,
+} from '@utils/localDb';
 import { HostDriverEventsApi } from '@api/driver-events.api';
 import { HostAssignmentsApi, type AssignmentSave } from '@api/host-assignments.api';
 import { DriverSyncApi, ExpoStubLog } from '@api/driver-sync.api';
@@ -62,6 +72,22 @@ function driversRow(uuid: string, columns: string): string | null {
 function deviceRow(token: string): string | null {
   return driversValue(
     `SELECT CONCAT_WS('|', CAST(Active AS int), ISNULL(LanguageCode, '-'), ISNULL(AppVersion, '-'), CASE WHEN PushDisabledAt IS NULL THEN 'on' ELSE 'disabled' END, UpdatedBy) FROM app.DeviceTokens WHERE Token = ${sqlText(token)}`,
+  );
+}
+
+function masterSetting(key: string): string | null {
+  return queryMasterDb(`SELECT Value FROM app.DriversApiSettings WHERE Active = 1 AND SettingKey = ${sqlText(key)}`);
+}
+
+function setMasterSetting(key: string, value: string): void {
+  queryMasterDb(
+    `UPDATE app.DriversApiSettings SET Value = ${sqlText(value)}, Updated = GETUTCDATE(), UpdatedBy = N'e2e-qc1222' WHERE Active = 1 AND SettingKey = ${sqlText(key)}`,
+  );
+}
+
+function pushTicketRow(token: string): string | null {
+  return driversValue(
+    `SELECT TOP 1 CONCAT_WS('|', ISNULL(ReceiptStatus, '-'), ISNULL(ReceiptError, '-')) FROM app.PushTickets WHERE Token = ${sqlText(token)} ORDER BY PushTicketID DESC`,
   );
 }
 
@@ -164,6 +190,41 @@ test.describe(
       return pushes;
     }
 
+    let expoUrl = '';
+    let settingsVersion = 0;
+
+    function switchesReady(): string | null {
+      if (!canUseMasterDb()) return 'Needs MASTER_SQL_DATABASE: the event switches are HOST_MASTER settings (QC-1222).';
+      if (masterSetting('Push:Events:Message') === null) return 'HOST_MASTER has no Push:Events:* rows: run the QC-1222 host_master migration.';
+      if (masterSetting('Push:Enabled') !== 'true')
+        return 'HOST_MASTER Push:Enabled is not true: run seed/master-qc1222-push.apply.sql (EXPO_URL = the stub) before starting the Drivers API.';
+      return null;
+    }
+
+    async function applyPushSettings(changes: Record<string, string>): Promise<void> {
+      settingsVersion++;
+      const marker = `/e2e-qc1222-${run}-${settingsVersion}/`;
+      const origin = new URL(expoUrl).origin;
+      for (const [key, value] of Object.entries(changes)) setMasterSetting(key, value);
+      setMasterSetting('Push:ExpoUrl', `${origin}${marker}push/send`);
+      await settlePushes();
+      const mark = stub.mark();
+      let window = 0;
+      await expect
+        .poll(
+          async () => {
+            if (stub.since(mark).some((entry) => entry.url.startsWith(marker))) return true;
+            window++;
+            const changed = await host.setTimeWindow(offer.id, window % 2 ? '06:00' : '06:30', '15:00');
+            expect(changed.status(), await changed.text()).toBe(200);
+            return false;
+          },
+          { message: `the Drivers API reads the changed HOST_MASTER push settings (pushes reach ${marker})`, timeout: 120_000, intervals: [8_000] },
+        )
+        .toBe(true);
+      await settlePushes();
+    }
+
     test.beforeAll(async ({ playwright }) => {
       test.setTimeout(120_000);
       hostUuid = (
@@ -202,6 +263,7 @@ test.describe(
       );
 
       removeAll();
+      expoUrl = canUseMasterDb() ? (masterSetting('Push:ExpoUrl') ?? '') : '';
       phone = new DriverSyncApi(await playwright.request.newContext({ ignoreHTTPSErrors: env.ignoreHttpsErrors }), accessToken);
       const hostContext = await playwright.request.newContext({ ignoreHTTPSErrors: env.ignoreHttpsErrors });
       host = new HostDriverEventsApi(hostContext);
@@ -214,6 +276,10 @@ test.describe(
       test.setTimeout(60_000);
       for (let wait = 0; wait < 40 && !queuesDrained(); wait++) {
         await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (settingsVersion > 0 && expoUrl) {
+        setMasterSetting('Push:Events:Message', 'true');
+        setMasterSetting('Push:ExpoUrl', expoUrl);
       }
       removeAll();
     });
@@ -416,6 +482,89 @@ test.describe(
       expect((await again.json()).data).toMatchObject({ language: 'es' });
       expect(deviceRow(goneToken), 're-registering turns it on and clears PushDisabledAt').toMatch(/^1\|es\|-\|on\|/);
       expect((await phone.removeDevice(device('gone'))).status()).toBe(200);
+    });
+
+    test('PUSH-07 with Push:Events:Message off in HOST_MASTER (as Admin saves it), a dispatch message sends no push while a Job offer still does, without a restart', async () => {
+      expect(offer.id, 'PUSH-02 created the assignment').toBeGreaterThan(0);
+      const notReady = switchesReady();
+      test.skip(notReady !== null, notReady ?? '');
+      test.setTimeout(300_000);
+      try {
+        await applyPushSettings({ 'Push:Events:Message': 'false' });
+        const mark = stub.mark();
+        const text = `${MARKER} switched off ${run}`;
+        const sent = await host.sendDispatchMessage(driverId, offer.id, text);
+        expect(sent.status(), await sent.text()).toBe(200);
+        await expect
+          .poll(() => driversNumber(`SELECT COUNT(*) FROM app.Messages WHERE MessageBody = ${sqlText(text)}`), {
+            message: 'MessageSent reaches DRIVERS',
+            ...QUEUE,
+          })
+          .toBe(1);
+        await settlePushes();
+        expect(stub.messagesTo(mark, enToken), 'no push for the message while Push:Events:Message is off').toEqual([]);
+
+        const offerMark = stub.mark();
+        const created = await assignments.create(assignment({ orderId: SECOND_ORDER_ID, assignmentDate: hostToday(4), notes: `${MARKER} switch offer` }));
+        expect(created.status, created.text).toBe(201);
+        const pushes = await onePushEach(offerMark, [enToken, esToken]);
+        expect(pushes[enToken].data).toMatchObject({ type: 'job-offer', orderAssignmentUuid: assignmentUuid(Number(created.data)) });
+      } finally {
+        await applyPushSettings({ 'Push:Events:Message': 'true' });
+      }
+    });
+
+    test('PUSH-08 with Push:Events:Message off, a Job offer and a message inside one coalescing window are one job-offer push, not a summary', async () => {
+      expect(offer.id, 'PUSH-02 created the assignment').toBeGreaterThan(0);
+      const notReady = switchesReady();
+      test.skip(notReady !== null, notReady ?? '');
+      test.setTimeout(300_000);
+      try {
+        await applyPushSettings({ 'Push:Events:Message': 'false' });
+        const mark = stub.mark();
+        const sent = await host.sendDispatchMessage(driverId, offer.id, `${MARKER} merged ${run}`);
+        const created = await assignments.create(assignment({ orderId: SECOND_ORDER_ID, assignmentDate: hostToday(5), notes: `${MARKER} merged offer` }));
+        expect([sent.status(), created.status], created.text).toEqual([200, 201]);
+
+        const pushes = await onePushEach(mark, [enToken, esToken]);
+        const uuid = assignmentUuid(Number(created.data));
+        expect(pushes[enToken]).toMatchObject({ title: `New Job from ${hostName}`, data: { type: 'job-offer', orderAssignmentUuid: uuid } });
+        expect(pushes[esToken]).toMatchObject({ title: `Nuevo trabajo de ${hostName}`, data: { type: 'job-offer', orderAssignmentUuid: uuid } });
+      } finally {
+        await applyPushSettings({ 'Push:Events:Message': 'true' });
+      }
+    });
+
+    test('PUSH-09 a token Expo accepted at send but whose receipt says DeviceNotRegistered is turned off by the receipt job, and its ticket is marked', async () => {
+      expect(offer.id, 'PUSH-02 created the assignment').toBeGreaterThan(0);
+      const notReady = switchesReady();
+      test.skip(notReady !== null, notReady ?? '');
+      test.setTimeout(180_000);
+      const receiptGoneToken = `ExponentPushToken[${MARKER}-ReceiptGone-${run}]`;
+      const registered = await phone.registerDevice({
+        token: receiptGoneToken,
+        platform: 'ios',
+        deviceId: device('receipt-gone'),
+        language: 'en',
+        appVersion: '1.4.0-e2e',
+      });
+      expect(registered.status(), await registered.text()).toBe(200);
+      await settlePushes();
+      const mark = stub.mark();
+
+      const changed = await host.setTimeWindow(offer.id, '10:00', '15:00');
+      expect(changed.status(), await changed.text()).toBe(200);
+      await expect.poll(() => stub.messagesTo(mark, receiptGoneToken).length, { message: 'the Drivers API pushes to the token', ...QUEUE }).toBeGreaterThan(0);
+      await expect.poll(() => pushTicketRow(receiptGoneToken), { message: 'the Expo ticket id is kept', ...QUEUE }).not.toBeNull();
+      await expect
+        .poll(() => deviceRow(receiptGoneToken), {
+          message: 'the receipt said DeviceNotRegistered, so the token is turned off',
+          timeout: 90_000,
+          intervals: [2_000],
+        })
+        .toBe('0|en|1.4.0-e2e|disabled|drivers-push');
+      expect(pushTicketRow(receiptGoneToken)).toBe('error|DeviceNotRegistered');
+      expect(deviceRow(enToken), 'the other phones stay on').toMatch(/^1\|en\|.*\|on\|/);
     });
   },
 );
