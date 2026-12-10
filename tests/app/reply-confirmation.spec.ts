@@ -38,6 +38,8 @@ const DRIVERS_PENDING = 1;
 const DRIVERS_ACCEPTED = 2;
 const DRIVERS_REJECTED = 3;
 const HOST_PENDING = ASSIGNMENT_STATUS.Pending;
+// The Drivers API texted a web answer's confirmation after saving it, so wait this long before checking none was sent.
+const NO_TEXT_SETTLE_MS = 5_000;
 
 /**
  * QC-1213 (D133, reverses D88 / QC-937): a button answer gets no reply confirmation text on any route. The answer is still
@@ -141,6 +143,7 @@ test.describe('No reply confirmation text after a button answer (QC-1213, D133)'
     expect(answer.status, answer.text).toBe(200);
 
     await expect.poll(() => driversAnswerCode(s.webacc.messageUuid), { message: 'MessageAnswered reaches DRIVERS', timeout: 30_000 }).toBe('accept');
+    await new Promise((resolve) => setTimeout(resolve, NO_TEXT_SETTLE_MS));
     expect(loggedTextsFrom(mark, DRIVERS_SMS_FROM)).toHaveLength(0);
     expect(confirmationRowsOf(s.webacc.messageId)).toHaveLength(0);
     expect(outboundSystemTextsToPhone(LINKED_PHONE, watermark)).toBe(0);
@@ -170,6 +173,7 @@ test.describe('No reply confirmation text after a button answer (QC-1213, D133)'
     expect(driversAssignmentStatus(s.appdec.assignmentUuid)).toBe(DRIVERS_REJECTED);
     await expect.poll(() => hostAssignmentStatus(s.appdec.assignmentId), { message: 'JobDeclined reaches the host', timeout: 30_000 }).not.toBe(HOST_PENDING);
     expect(loggedTextsFrom(mark, DRIVERS_SMS_FROM)).toHaveLength(0);
+    expect(confirmationRowsOf(s.appdec.messageId)).toHaveLength(0);
   });
 
   test('REPCONF-06 a Driver App reply with a button response code is stored and sends no text', async () => {
