@@ -37,10 +37,6 @@ export interface ConfirmationSeed {
   slots: Record<string, Slot>;
 }
 
-export function confirmationText(jobDoc: string, label: 'Accept' | 'Decline'): string {
-  return `${jobDoc}: you replied ${label}. Thanks.`;
-}
-
 export function pickTemplateDriver(): string {
   const id = querySingleValue(`SELECT TOP 1 u.Id FROM auth.Users u
     JOIN auth.UserToRoles r ON r.UserId = u.Id AND r.RoleName = N'Driver'
