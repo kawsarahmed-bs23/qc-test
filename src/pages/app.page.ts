@@ -201,6 +201,15 @@ export class CommsPage {
   channelBadge(messageId: number): Locator {
     return this.message(messageId).locator('.msg-channel');
   }
+
+  // CSS: the right panel's info rows expose no role or test id; the row is found by its "Driver app" label.
+  driverAppStatus(): Locator {
+    return this.page.locator('.info-row', { has: this.page.locator('.info-label', { hasText: 'Driver app' }) }).locator('.info-value');
+  }
+
+  loginWording(): Locator {
+    return this.page.getByText(/Last login|Never logged in/);
+  }
 }
 
 export interface ElementBox {
