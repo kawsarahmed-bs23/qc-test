@@ -2,7 +2,7 @@ import { test, expect } from '@fixtures/pageFixtures';
 import { AdminApi, canUseAdminApi } from '@api/admin.api';
 import { HostEnvironmentPage } from '@pages/host-management.page';
 import { HostNav } from '@pages/host.page';
-import { SAVED_SECRET_HINT } from '../../src/utils/secretHint';
+import { SAVED_SECRET_HINT } from '@utils/secretHint';
 
 const SAFE_SETTING = 'DispatchSnapshot:RateLimitPermitsPerHour';
 
@@ -41,12 +41,12 @@ test.describe('Environment settings (QC-742)', { tag: ['@regression'] }, () => {
         'at least one secret holds a value',
       ).toBe(true);
 
+      await environment.assertSecretsBlank();
       for (const secret of await secrets.all()) {
         const id = await secret.getAttribute('data-setting-id');
         const input = secret.locator('app-secret-input input');
         await expect(input).toHaveAttribute('type', 'password');
         await expect(input).toHaveAttribute('autocomplete', 'new-password');
-        await expect(input, 'a secret loads blank').toHaveValue('');
         await expect(secret.locator('mat-hint').filter({ hasText: SAVED_SECRET_HINT })).toHaveCount(saved.get(id!) ? 1 : 0);
         await expect(secret.locator('app-secret-input button'), 'no button shows a secret').toHaveCount(0);
       }

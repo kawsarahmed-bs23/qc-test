@@ -524,8 +524,8 @@ test.describe('Host environment (QC-739, Angular since QC-742)', { tag: ['@regre
       for (const secret of await secrets.all()) {
         await expect(secret).toHaveAttribute('type', 'password');
         await expect(secret).toHaveAttribute('autocomplete', 'new-password');
-        await expect(secret).toHaveValue('');
       }
+      await environment.assertSecretsBlank();
       await expect(page.locator('app-secret-input button')).toHaveCount(0);
     },
   );

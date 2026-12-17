@@ -14,7 +14,7 @@ import {
 import { AdminApi, canUseAdminApi } from '@api/admin.api';
 import { HostEnvironmentPage, HostFeaturesPage } from '@pages/host-management.page';
 import { adminAccount } from '@utils/throwawayUsers';
-import { SAVED_SECRET_HINT } from '../../src/utils/secretHint';
+import { SAVED_SECRET_HINT } from '@utils/secretHint';
 
 const SAFE_SETTING = { group: 'DispatchSnapshot', property: 'RateLimitPermitsPerHour', key: 'DispatchSnapshot:RateLimitPermitsPerHour' };
 

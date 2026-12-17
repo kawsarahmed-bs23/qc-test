@@ -5,7 +5,7 @@ import { adminAccount } from '@utils/throwawayUsers';
 import { AdminApi, canUseAdminApi } from '@api/admin.api';
 import { adminUrl } from '@pages/admin-shell.page';
 import { SERVICE_SETTING_COUNTS, SERVICE_SETTING_GROUPS, ServiceSettingsApi, ServiceSettingsPage, type ServiceSlug } from '@pages/service-settings.page';
-import { SAVED_SECRET_HINT } from '../../src/utils/secretHint';
+import { SAVED_SECRET_HINT } from '@utils/secretHint';
 
 const TABLES: Record<ServiceSlug, string> = { 'drivers-api': 'app.DriversApiSettings', identity: 'app.IdentitySettings' };
 const AREAS: Record<ServiceSlug, string> = { 'drivers-api': 'DriversApiSettings', identity: 'IdentitySettings' };

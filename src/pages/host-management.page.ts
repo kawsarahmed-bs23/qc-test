@@ -408,6 +408,12 @@ export class HostEnvironmentPage {
     return this.page.locator('[data-setting-id][data-key] app-secret-input input');
   }
 
+  /** Counts the secrets that did not load blank, so a failure never prints one (toHaveValue would). */
+  async assertSecretsBlank(): Promise<void> {
+    const filled = () => this.secretInputs().evaluateAll((inputs) => inputs.filter((input) => (input as HTMLInputElement).value !== '').length);
+    await expect.poll(filled, 'secret inputs that did not load blank').toBe(0);
+  }
+
   /** Rows whose value is a secret (QC-1176): a blank, masked app-secret-input with no button to show it. */
   secretFields(): Locator {
     return this.rows().filter({ has: this.page.locator('app-secret-input') });

@@ -170,6 +170,7 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
         expect(Object.keys(setting), setting.configurationKey).not.toContain('environmentSettingId');
         if (setting.isSensitive) {
           expect(setting.value === null, `${setting.configurationKey} value is not sent (QC-1196)`).toBe(true);
+          expect(setting.hasValue, `${setting.configurationKey} says whether one is saved`).toBe(!!effectiveValue(targetId, setting.configurationKey));
           expect(setting.hostValue, `${setting.configurationKey} hostValue (drift stays key-only)`).toBeNull();
         }
       }
