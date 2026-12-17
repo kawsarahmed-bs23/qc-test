@@ -1,6 +1,7 @@
 -- QC-998: one throwaway order for tests/drivers/host-change-sync.spec.ts, copied from order $(SourceOrder) (its Job,
--- truck type, unit and dispatcher) with Notes 'e2e-qc998 order', running from $(Today) for four days and New, so
--- dispatch can assign the QC-933 throwaway driver to it today and tomorrow. host-qc998.remove.sql deletes it.
+-- truck type, unit and dispatcher) with Notes 'e2e-qc998 order', running from three days before $(Today) to three days after
+-- and New, so dispatch can assign the QC-933 throwaway driver to it and the spec can date assignments in the past.
+-- host-qc998.remove.sql deletes it.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
@@ -16,7 +17,7 @@ INSERT app.Orders (Created, Updated, Active, JobID_FK, DispatcherUserID_FK, Area
                    TimeWindowStart, TimeWindowEnd, LoadsPerTruck, EstimatedTripMins, IsQuote, Notes, FulfillmentType, OrderQuantity, UnitID_FK,
                    OrderStatusID_FK, OrderUUID)
 OUTPUT inserted.OrderID INTO @Made (OrderID)
-SELECT GETUTCDATE(), GETUTCDATE(), 1, JobID_FK, DispatcherUserID_FK, AreaID_FK, TruckTypeID_FK, TrucksNeeded, @Today, DATEADD(day, 3, @Today),
+SELECT GETUTCDATE(), GETUTCDATE(), 1, JobID_FK, DispatcherUserID_FK, AreaID_FK, TruckTypeID_FK, TrucksNeeded, DATEADD(day, -3, @Today), DATEADD(day, 3, @Today),
        TimeWindowStart, TimeWindowEnd, LoadsPerTruck, EstimatedTripMins, 0, N'e2e-qc998 order', FulfillmentType, OrderQuantity, UnitID_FK,
        1, NEWID()
 FROM app.Orders

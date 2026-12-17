@@ -49,8 +49,50 @@ export class HostChangeSyncApi {
     });
   }
 
+  lockBill(billId: number, isLocked: boolean, reason: string | null = null): Promise<APIResponse> {
+    return this.request.post(`${hostApiUrl()}/api/bill/update-is-lock`, {
+      headers: this.headers(),
+      data: { billId, isLocked, reason },
+      ignoreHTTPSErrors: env.ignoreHttpsErrors,
+    });
+  }
+
+  lockInvoice(invoiceId: number, isLocked: boolean, reason: string | null = null): Promise<APIResponse> {
+    return this.request.post(`${hostApiUrl()}/api/invoice/update-is-lock`, {
+      headers: this.headers(),
+      data: { invoiceId, isLocked, reason },
+      ignoreHTTPSErrors: env.ignoreHttpsErrors,
+    });
+  }
+
   private headers(): Record<string, string> {
     return { Authorization: `Bearer ${this.accessToken}` };
+  }
+}
+
+/**
+ * The host's Hangfire dashboard (/hangfire), served only when DispatchSnapshot:ScheduleEnabled and a Redis connection are
+ * set; it can start a recurring job only on a developer machine with DispatchSnapshot:DashboardAllowAnonymous.
+ */
+export class HostHangfireDashboard {
+  constructor(private readonly request: APIRequestContext) {}
+
+  async canTrigger(): Promise<boolean> {
+    const page = await this.request.get(`${hostApiUrl()}/hangfire/recurring`, { ignoreHTTPSErrors: env.ignoreHttpsErrors, maxRedirects: 0 });
+    return page.status() === 200 && (await page.text()).includes('recurring/trigger');
+  }
+
+  async trigger(recurringJobId: string): Promise<APIResponse> {
+    const page = await this.request.get(`${hostApiUrl()}/hangfire/recurring`, { ignoreHTTPSErrors: env.ignoreHttpsErrors });
+    const html = await page.text();
+    const header = /data-csrf-header="([^"]+)"/.exec(html)?.[1];
+    const token = /data-csrf-token="([^"]+)"/.exec(html)?.[1];
+    const headers: Record<string, string> = header && token ? { [header]: token } : {};
+    return this.request.post(`${hostApiUrl()}/hangfire/recurring/trigger`, {
+      headers,
+      form: { 'jobs[]': recurringJobId },
+      ignoreHTTPSErrors: env.ignoreHttpsErrors,
+    });
   }
 }
 

@@ -65,7 +65,7 @@ import { NotifyBySmsApi } from '@api/notify-by-sms.api';
 import { ChangeProposalsApi, DriverChangesApi } from '@api/change-proposals.api';
 import { AddHostUuidPage } from '@pages/host-existing-uuid.page';
 import { HostExistingUuidApi } from '@api/host-existing-uuid.api';
-import { HostChangeSyncApi } from '@api/host-change-sync.api';
+import { HostChangeSyncApi, HostHangfireDashboard } from '@api/host-change-sync.api';
 
 export interface TargetHost {
   uuid: string;
@@ -199,6 +199,7 @@ type TestFixtures = {
   addHostUuidPage: AddHostUuidPage;
   hostExistingUuidApi: HostExistingUuidApi;
   hostChangeSyncApi: HostChangeSyncApi;
+  hostHangfireDashboard: HostHangfireDashboard;
 };
 
 type WorkerFixtures = {
@@ -556,6 +557,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   },
   hostChangeSyncApi: async ({ request }, use) => {
     await use(new HostChangeSyncApi(request));
+  },
+  hostHangfireDashboard: async ({ request }, use) => {
+    await use(new HostHangfireDashboard(request));
   },
 
   targetHost: [

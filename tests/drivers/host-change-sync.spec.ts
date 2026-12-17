@@ -2,8 +2,12 @@
 // assignment edit sends JobChanged with the assignment date and loads, a dispatcher status change sends
 // AssignmentStatusChanged, a Host edit of a Driver's submitted ticket sends TicketAdjusted (the Host's figures, kept beside
 // the Driver's own values), removing it as a duplicate sends TicketRejected (the row stays, DH20), and with Drivers:Mode
-// Off nothing is sent. Local only: it reuses the QC-933 throwaway Host and Driver (@utils/changeProposalsWorld) and adds a
-// throwaway order copied from order 26 (seed/host-qc998.*.sql).
+// Off nothing is sent. Locking or unlocking a Bill or an Invoice that holds a Driver ticket sends TicketAdjusted with
+// BillingLocked, the overnight sweep sends AssignmentStatusChanged, and a late offline Begin Haul on a No show assignment
+// completes it on both sides without the Host echoing the status back. Local only: it reuses the QC-933 throwaway Host and
+// Driver (@utils/changeProposalsWorld) and adds a throwaway order copied from order 26 (seed/host-qc998.*.sql) and a
+// throwaway Bill and Invoice (seed/host-qc998-documents.apply.sql). Locking needs DocumentArchive on the host API and the
+// sweep case needs the host's Hangfire dashboard (Redis); each case skips without them.
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -14,7 +18,7 @@ import { isDriversApiReachable } from '@api/password-grant.api';
 import { ChangeProposalsApi } from '@api/change-proposals.api';
 import { HostAssignmentsApi, type AssignmentSave } from '@api/host-assignments.api';
 import { HostDriverEventsApi } from '@api/driver-events.api';
-import { HostChangeSyncApi } from '@api/host-change-sync.api';
+import { HostChangeSyncApi, HostHangfireDashboard } from '@api/host-change-sync.api';
 import { DriverTicketSubmitApi } from '@api/ticket-submit.api';
 import { HostDriversMode } from '@api/sms-routing.api';
 import { runSeedScript } from '@utils/localDb';
@@ -39,7 +43,18 @@ const SOURCE_ORDER_ID = 26;
 const QUEUE = { timeout: 45_000, intervals: [500, 1_000, 2_000] };
 const OCR = { timeout: 90_000, intervals: [2_000, 5_000] };
 const TICKET_JPEG = path.join(TEST_DATA_DIR, 'qc803', 'logo-solid.jpg');
-const STATUS = { pending: 1, accepted: 2, rejected: 3, running: 4 } as const;
+const STATUS = { pending: 1, accepted: 2, rejected: 3, running: 4, complete: 5, noAnswer: 6, noShow: 7 } as const;
+const SWEEP_JOB = 'dispatch-assignment-sweep';
+const STORAGE_MISSING = /Document storage is not configured/;
+
+interface Load {
+  id: number;
+  uuid: string;
+  tripUuid: string;
+  ticketUuid: string;
+  ticketNumber: string;
+  hostTicketId: number;
+}
 
 function addDays(date: string, days: number): string {
   const day = new Date(`${date}T12:00:00Z`);
@@ -71,6 +86,22 @@ function batchMark(): number {
   return hostNumber(`SELECT ISNULL(MAX(TicketBatchID), 0) FROM app.TicketBatches`);
 }
 
+function otherStaleAssignments(): number {
+  return hostNumber(
+    `DECLARE @Today date = '${hostToday()}';
+     SELECT COUNT(*) FROM app.OrderAssignments a JOIN app.Orders o ON o.OrderID = a.OrderID_FK JOIN app.Jobs j ON j.JobID = o.JobID_FK
+     WHERE a.Active = 1 AND a.OrderAssignmentStatusID_FK IN (1, 2, 4) AND ISNULL(a.Notes, N'') NOT LIKE N'${MARKER}%'
+       AND a.AssignmentDate < CASE WHEN j.IsNightShift = 1 THEN DATEADD(day, -1, @Today) ELSE @Today END`,
+  );
+}
+
+function moveToPast(uuids: string[], date: string): void {
+  const list = uuids.map((uuid) => `'${uuid}'`).join(', ');
+  const move = `UPDATE app.OrderAssignments SET AssignmentDate = '${date}' WHERE OrderAssignmentUUID IN (${list}); SELECT @@ROWCOUNT;`;
+  expect(hostNumber(move), 'host assignments moved to the past').toBe(uuids.length);
+  expect(driversNumber(move), 'DRIVERS assignments moved to the past').toBe(uuids.length);
+}
+
 function removeOrders(mark: number): void {
   const removed = runSeedScript('host-qc998.remove.sql', { BatchMark: String(mark) });
   if (!/REMOVED left=0/.test(removed)) throw new Error(`QC-998 rows are left behind in the host database:\n${removed}`);
@@ -96,7 +127,7 @@ test.describe(
     let orderId = 0;
     let deadLetters = { host: 0, drivers: 0 };
     const offer = { id: 0, uuid: '' };
-    const work = { id: 0, uuid: '', tripUuid: '', ticketUuid: '', hostTicketId: 0 };
+    let work: Load = { id: 0, uuid: '', tripUuid: '', ticketUuid: '', ticketNumber: '', hostTicketId: 0 };
 
     const assignment = (overrides: Partial<AssignmentSave>): AssignmentSave => ({
       orderId,
@@ -109,6 +140,77 @@ test.describe(
       notes: MARKER,
       ...overrides,
     });
+
+    const hostStatus = (id: number) => hostNumber(`SELECT OrderAssignmentStatusID_FK FROM app.OrderAssignments WHERE OrderAssignmentID = ${id}`);
+
+    const newAssignment = async (notes: string): Promise<{ id: number; uuid: string }> => {
+      const created = await assignments.create(assignment({ assignmentDate: hostToday(), loadsAssigned: 1, notes }));
+      expect(created.status, created.text).toBe(201);
+      const made = { id: Number(created.data), uuid: '' };
+      made.uuid = assignmentUuid(made.id);
+      await expect.poll(() => driversAssignment(made.uuid, 'Status'), { message: 'JobOffered reaches DRIVERS', ...QUEUE }).toBe(String(STATUS.pending));
+      return made;
+    };
+
+    const acceptByDriver = async (made: { id: number; uuid: string }) => {
+      const accepted = await driver.accept(made.uuid);
+      expect(accepted.status(), await accepted.text()).toBe(202);
+      await expect.poll(() => hostStatus(made.id), { message: 'JobAccepted reaches the host', ...QUEUE }).toBe(STATUS.accepted);
+    };
+
+    const haul = async (made: { id: number; uuid: string }): Promise<string> => {
+      const tripUuid = randomUUID();
+      const begun = await driver.beginHaulWithTrip(made.uuid, tripUuid);
+      expect(begun.status(), await begun.text()).toBe(202);
+      await expect.poll(() => hostNumber(`SELECT COUNT(*) FROM app.Trips WHERE TripUUID = '${tripUuid}'`), { message: 'TripStarted', ...QUEUE }).toBe(1);
+      const ended = await driver.endHaul(tripUuid);
+      expect(ended.status(), await ended.text()).toBe(202);
+      await expect.poll(() => hostNumber(`SELECT Status FROM app.Trips WHERE TripUUID = '${tripUuid}'`), { message: 'TripCompleted', ...QUEUE }).toBe(30);
+      return tripUuid;
+    };
+
+    const haulAndSubmit = async (notes: string, ticketQuantity: number): Promise<Load> => {
+      const made = await newAssignment(notes);
+      await acceptByDriver(made);
+      const tripUuid = await haul(made);
+
+      const ticketUuid = randomUUID();
+      const photo = { name: `${MARKER}-ticket.jpg`, mimeType: 'image/jpeg', buffer: fs.readFileSync(TICKET_JPEG) };
+      const uploaded = await driver.upload(tripUuid, photo, { ticketUuid });
+      expect(uploaded.status(), await uploaded.text()).toBe(202);
+      await expect.poll(() => [20, 30].includes(Number(driversTicket(ticketUuid, 'Status'))), { message: 'the photo is read', ...OCR }).toBe(true);
+
+      const ticketNumber = `QC998-${Date.now() % 100_000}`;
+      const sent = await driver.submit(tripUuid, { ticketNumber, ticketDate: hostToday(), ticketQuantity });
+      expect(sent.status(), await sent.text()).toBe(202);
+      await expect
+        .poll(() => hostNumber(`SELECT ISNULL(MIN(TicketID), 0) FROM app.Tickets WHERE TicketUUID = '${ticketUuid}' AND Active = 1`), {
+          message: 'TicketSubmitted makes the host ticket',
+          ...OCR,
+        })
+        .toBeGreaterThan(0);
+      await expect
+        .poll(() => driversTicket(ticketUuid, `Status, CASE WHEN ReceivedAt IS NULL THEN 'open' ELSE 'received' END`), {
+          message: 'TicketReceived, now sent through the notifier, reaches DRIVERS',
+          ...QUEUE,
+        })
+        .toBe('50|received');
+      return {
+        ...made,
+        tripUuid,
+        ticketUuid,
+        ticketNumber,
+        hostTicketId: hostNumber(`SELECT MIN(TicketID) FROM app.Tickets WHERE TicketUUID = '${ticketUuid}'`),
+      };
+    };
+
+    const settledDeadLetters = async () => {
+      await waitForQueues();
+      return {
+        host: hostNumber(`SELECT COUNT(*) FROM msg.wolverine_dead_letters`),
+        drivers: driversNumber(`SELECT COUNT(*) FROM msg.wolverine_dead_letters`),
+      };
+    };
 
     const saveOrderWithTruckType = async (truckTypeId: number) => {
       const order = await host.order(orderId);
@@ -232,48 +334,8 @@ test.describe(
     });
 
     test('HCS-05 a Host edit of a Driver-submitted ticket sends TicketAdjusted: DRIVERS keeps the Driver values and stores the Host quantity beside them', async () => {
-      const created = await assignments.create(assignment({ assignmentDate: hostToday(), loadsAssigned: 1, notes: `${MARKER} work` }));
-      expect(created.status, created.text).toBe(201);
-      work.id = Number(created.data);
-      work.uuid = assignmentUuid(work.id);
-      await expect.poll(() => driversAssignment(work.uuid, 'Status'), { message: 'JobOffered reaches DRIVERS', ...QUEUE }).toBe(String(STATUS.pending));
-
-      const accepted = await driver.accept(work.uuid);
-      expect(accepted.status(), await accepted.text()).toBe(202);
-      await expect
-        .poll(() => hostNumber(`SELECT OrderAssignmentStatusID_FK FROM app.OrderAssignments WHERE OrderAssignmentID = ${work.id}`), QUEUE)
-        .toBe(STATUS.accepted);
-
-      work.tripUuid = randomUUID();
-      const begun = await driver.beginHaulWithTrip(work.uuid, work.tripUuid);
-      expect(begun.status(), await begun.text()).toBe(202);
-      await expect.poll(() => hostNumber(`SELECT COUNT(*) FROM app.Trips WHERE TripUUID = '${work.tripUuid}'`), { message: 'TripStarted', ...QUEUE }).toBe(1);
-      const ended = await driver.endHaul(work.tripUuid);
-      expect(ended.status(), await ended.text()).toBe(202);
-      await expect.poll(() => hostNumber(`SELECT Status FROM app.Trips WHERE TripUUID = '${work.tripUuid}'`), { message: 'TripCompleted', ...QUEUE }).toBe(30);
-
-      work.ticketUuid = randomUUID();
-      const photo = { name: `${MARKER}-ticket.jpg`, mimeType: 'image/jpeg', buffer: fs.readFileSync(TICKET_JPEG) };
-      const uploaded = await driver.upload(work.tripUuid, photo, { ticketUuid: work.ticketUuid });
-      expect(uploaded.status(), await uploaded.text()).toBe(202);
-      await expect.poll(() => [20, 30].includes(Number(driversTicket(work.ticketUuid, 'Status'))), { message: 'the photo is read', ...OCR }).toBe(true);
-
-      const submitted = { ticketNumber: `QC998-${Date.now() % 100_000}`, ticketDate: hostToday(), ticketQuantity: 12.5 };
-      const sent = await driver.submit(work.tripUuid, submitted);
-      expect(sent.status(), await sent.text()).toBe(202);
-      await expect
-        .poll(() => hostNumber(`SELECT ISNULL(MIN(TicketID), 0) FROM app.Tickets WHERE TicketUUID = '${work.ticketUuid}' AND Active = 1`), {
-          message: 'TicketSubmitted makes the host ticket',
-          ...OCR,
-        })
-        .toBeGreaterThan(0);
-      work.hostTicketId = hostNumber(`SELECT MIN(TicketID) FROM app.Tickets WHERE TicketUUID = '${work.ticketUuid}'`);
-      await expect
-        .poll(() => driversTicket(work.ticketUuid, `Status, CASE WHEN ReceivedAt IS NULL THEN 'open' ELSE 'received' END`), {
-          message: 'TicketReceived, now sent through the notifier, reaches DRIVERS',
-          ...QUEUE,
-        })
-        .toBe('50|received');
+      work = await haulAndSubmit(`${MARKER} work`, 12.5);
+      const submitted = { ticketNumber: work.ticketNumber, ticketDate: hostToday() };
       const jobId = hostNumber(`SELECT JobID_FK FROM app.Tickets WHERE TicketID = ${work.hostTicketId}`);
 
       const edited = await host.updateTicket({
@@ -337,14 +399,121 @@ test.describe(
     });
 
     test('HCS-08 nothing this run sent ended in either dead-letter table, and both outboxes drain', async () => {
-      await waitForQueues();
+      expect(await settledDeadLetters(), `dead letters before the run: host ${deadLetters.host}, drivers ${deadLetters.drivers}`).toEqual(deadLetters);
+    });
+
+    test('HCS-09 locking and unlocking a Bill and an Invoice that hold a Driver ticket sends TicketAdjusted with BillingLocked, and DRIVERS keeps the Driver values', async () => {
+      const load = await haulAndSubmit(`${MARKER} billing`, 7.5);
+      const made = runSeedScript('host-qc998-documents.apply.sql', { TicketId: String(load.hostTicketId), Today: hostToday() });
+      const billId = Number(/BILL:(\d+)/.exec(made)?.[1] ?? '0');
+      const invoiceId = Number(/INVOICE:(\d+)/.exec(made)?.[1] ?? '0');
+      expect(billId, 'the throwaway bill').toBeGreaterThan(0);
+      expect(invoiceId, 'the throwaway invoice').toBeGreaterThan(0);
+
+      const billing = () => driversTicket(load.ticketUuid, `ISNULL(HostDecision, '-'), TicketQuantity, CAST(HostBillingLocked AS int)`);
+      const steps = [
+        { name: 'Bill lock', send: () => host.lockBill(billId, true), locked: 1 },
+        { name: 'Bill unlock', send: () => host.lockBill(billId, false, `${MARKER} bill unlock`), locked: 0 },
+        { name: 'Invoice lock', send: () => host.lockInvoice(invoiceId, true), locked: 1 },
+        { name: 'Invoice unlock', send: () => host.lockInvoice(invoiceId, false, `${MARKER} invoice unlock`), locked: 0 },
+      ];
+      for (const step of steps) {
+        const answered = await step.send();
+        const text = await answered.text();
+        test.skip(
+          answered.status() === 400 && STORAGE_MISSING.test(text),
+          'DocumentArchive is not configured on the host API, so a lock cannot save its copy.',
+        );
+        expect(answered.status(), `${step.name}: ${text}`).toBe(200);
+        await expect.poll(billing, { message: `${step.name} sends TicketAdjusted with BillingLocked ${step.locked}`, ...QUEUE }).toBe(`-|7.50|${step.locked}`);
+        expect(driversTicket(load.ticketUuid, 'TicketNumber, TicketQuantity'), `${step.name}: the Driver values are untouched (DH19)`).toBe(
+          `${load.ticketNumber}|7.50`,
+        );
+      }
+    });
+
+    test('HCS-10 the overnight sweep sends AssignmentStatusChanged: DRIVERS sets Pending to no-answer, Accepted to no-show and Running to complete', async () => {
+      const hangfire = new HostHangfireDashboard(request);
+      test.skip(
+        !(await hangfire.canTrigger()),
+        'The host Hangfire dashboard cannot start jobs (needs Cache:Redis:ConnectionString, DispatchSnapshot:ScheduleEnabled, DashboardEnabled and DashboardAllowAnonymous in Development).',
+      );
+      test.skip(otherStaleAssignments() > 0, 'Other past-dated open assignments exist in the host database; the sweep would change them too.');
+
+      const pending = await newAssignment(`${MARKER} sweep pending`);
+      const accepted = await newAssignment(`${MARKER} sweep accepted`);
+      await acceptByDriver(accepted);
+      const running = await newAssignment(`${MARKER} sweep running`);
+      await acceptByDriver(running);
+      await haul(running);
+      expect(hostStatus(running.id), 'the ended haul leaves the assignment Running').toBe(STATUS.running);
+
+      const swept = [pending, accepted, running];
+      moveToPast(
+        swept.map((made) => made.uuid),
+        addDays(hostToday(), -2),
+      );
+      const triggered = await hangfire.trigger(SWEEP_JOB);
+      expect([200, 204], `trigger ${SWEEP_JOB}: ${triggered.status()} ${await triggered.text()}`).toContain(triggered.status());
+
+      const closed = `${STATUS.noAnswer}|${STATUS.noShow}|${STATUS.complete}`;
+      await expect.poll(() => swept.map((made) => hostStatus(made.id)).join('|'), { message: 'the sweep closes the host day', ...QUEUE }).toBe(closed);
+      await expect
+        .poll(() => swept.map((made) => driversAssignment(made.uuid, 'Status')).join('|'), {
+          message: 'AssignmentStatusChanged reaches DRIVERS for each',
+          ...QUEUE,
+        })
+        .toBe(closed);
       expect(
-        {
-          host: hostNumber(`SELECT COUNT(*) FROM msg.wolverine_dead_letters`),
-          drivers: driversNumber(`SELECT COUNT(*) FROM msg.wolverine_dead_letters`),
-        },
-        `dead letters before the run: host ${deadLetters.host}, drivers ${deadLetters.drivers}`,
-      ).toEqual(deadLetters);
+        hostNumber(
+          `SELECT COUNT(*) FROM app.OrderAssignmentHistory WHERE OrderAssignmentID_FK IN (${swept.map((made) => made.id).join(', ')})
+           AND OrderAssignmentHistoryData IN (N'Status no-answer sent to the Driver.', N'Status no-show sent to the Driver.', N'Status complete sent to the Driver.')`,
+        ),
+        'the host records each status it sent',
+      ).toBe(3);
+    });
+
+    test('HCS-11 a late offline Begin Haul on a No show assignment completes it in DRIVERS and on the host, and the host sends no AssignmentStatusChanged back', async () => {
+      const late = await newAssignment(`${MARKER} late`);
+      await acceptByDriver(late);
+      const noShow = await dispatch.setStatus(late.id, 'NoShow', `${MARKER} dispatcher no show`);
+      expect(noShow.status(), await noShow.text()).toBe(200);
+      await expect.poll(() => driversAssignment(late.uuid, 'Status'), { message: 'AssignmentStatusChanged no-show', ...QUEUE }).toBe(String(STATUS.noShow));
+
+      const past = addDays(hostToday(), -2);
+      moveToPast([late.uuid], past);
+      const statusMessages = () =>
+        driversNumber(
+          `SELECT COUNT(*) FROM msg.wolverine_incoming_envelopes WHERE message_type = 'assignment-status-changed.V1' AND CAST(body AS varchar(max)) LIKE '%${late.uuid}%'`,
+        );
+      const before = statusMessages();
+
+      const tripUuid = randomUUID();
+      const begun = await driver.send({
+        method: 'POST',
+        path: `/driver/assignments/${late.uuid}/begin-haul`,
+        data: { tripUuid, deviceStartedAt: `${past}T18:00:00Z`, isOfflineSync: true },
+      });
+      expect(begun.status(), await begun.text()).toBe(202);
+      expect(driversAssignment(late.uuid, 'Status'), 'DRIVERS completes the No show assignment').toBe(String(STATUS.complete));
+      await expect.poll(() => hostNumber(`SELECT COUNT(*) FROM app.Trips WHERE TripUUID = '${tripUuid}'`), { message: 'TripStarted', ...QUEUE }).toBe(1);
+      await expect.poll(() => hostStatus(late.id), { message: 'the host completes it too', ...QUEUE }).toBe(STATUS.complete);
+      expect(
+        hostNumber(
+          `SELECT COUNT(*) FROM app.OrderAssignmentHistory WHERE OrderAssignmentID_FK = ${late.id} AND OrderAssignmentHistoryData LIKE N'%synced after the overnight close.%'`,
+        ),
+        'the host records the late load',
+      ).toBe(1);
+
+      expect(await settledDeadLetters(), `dead letters before the run: host ${deadLetters.host}, drivers ${deadLetters.drivers}`).toEqual(deadLetters);
+      expect(statusMessages(), 'no AssignmentStatusChanged came back to DRIVERS (D93)').toBe(before);
+      expect(
+        hostNumber(
+          `SELECT COUNT(*) FROM app.OrderAssignmentHistory WHERE OrderAssignmentID_FK = ${late.id} AND OrderAssignmentHistoryData = N'Status complete sent to the Driver.'`,
+        ),
+        'the host sent no status for it',
+      ).toBe(0);
+      expect(driversAssignment(late.uuid, 'Status'), 'DRIVERS stays Complete').toBe(String(STATUS.complete));
     });
   },
 );
