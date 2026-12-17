@@ -295,10 +295,10 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   sessionLockPage: async ({ page }, use) => {
     await use(new SessionLockPage(page));
   },
-  hostSiteAddressPage: async ({ page }, use) => {
   identityExpiredPage: async ({ page }, use) => {
     await use(new IdentityExpiredPage(page));
   },
+  hostSiteAddressPage: async ({ page }, use) => {
     await use(new HostSiteAddressPage(page));
   },
   hostFaviconPage: async ({ page }, use) => {
@@ -328,10 +328,10 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   commsDayPage: async ({ page }, use) => {
     await use(new CommsDayPage(page));
   },
-  commsComposer: async ({ page }, use) => {
   commsThreadHeaderPage: async ({ page }, use) => {
     await use(new CommsThreadHeaderPage(page));
   },
+  commsComposer: async ({ page }, use) => {
     await use(new CommsComposer(page));
   },
   forgotPasswordPage: async ({ page }, use) => {
@@ -440,10 +440,10 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   hostUserInvitesApi: async ({ request }, use) => {
     await use(new HostUserInvitesApi(request));
   },
-  hostSignInMode: async ({ request }, use) => {
   identityHostApi: async ({ request }, use) => {
     await use(new IdentityHostApi(request));
   },
+  hostSignInMode: async ({ request }, use) => {
     await use(new HostSignInMode(request));
   },
   hostApi: async ({ request }, use) => {
