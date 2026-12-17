@@ -2,6 +2,7 @@ import { test, expect } from '@fixtures/pageFixtures';
 import { AdminApi, canUseAdminApi } from '@api/admin.api';
 import { HostEnvironmentPage } from '@pages/host-management.page';
 import { HostNav } from '@pages/host.page';
+import { SAVED_SECRET_HINT } from '../../src/utils/secretHint';
 
 const SAFE_SETTING = 'DispatchSnapshot:RateLimitPermitsPerHour';
 
@@ -13,7 +14,7 @@ function writes(urlPart: string, method: string, into: string[]) {
 
 test.describe('Environment settings (QC-742)', { tag: ['@regression'] }, () => {
   test(
-    'ENV-01 settings are grouped in panels, and every secret holds its full value masked, with an eye button that shows and hides it',
+    'ENV-01 settings are grouped in panels, and every secret loads blank and masked with no button to show it, and says so when one is saved',
     { tag: '@smoke' },
     async ({ page, targetHost, request }) => {
       const environment = new HostEnvironmentPage(page);
@@ -25,13 +26,18 @@ test.describe('Environment settings (QC-742)', { tag: ['@regression'] }, () => {
 
       const secrets = environment.secretFields();
       expect(await secrets.count()).toBeGreaterThan(0);
-      const fromApi = new Map<string, string | null>();
+      const saved = new Map<string, boolean>();
       const view = await AdminApi.asAdmin(request).get(`/hosts/${targetHost.uuid}/environment`);
       expect(view.headers['cache-control'], 'secrets in the response are never cached').toContain('no-store');
-      for (const group of view.body.groups) for (const s of group.settings) if (s.isSensitive) fromApi.set(s.settingUuid, s.value);
-      expect(fromApi.size).toBeGreaterThan(0);
+      for (const group of view.body.groups)
+        for (const s of group.settings) {
+          if (!s.isSensitive) continue;
+          expect(s.value === null, `${s.configurationKey} value is not sent (QC-1196)`).toBe(true);
+          saved.set(s.settingUuid, s.hasValue);
+        }
+      expect(saved.size).toBeGreaterThan(0);
       expect(
-        [...fromApi.values()].some((value) => !!value),
+        [...saved.values()].some((hasValue) => hasValue),
         'at least one secret holds a value',
       ).toBe(true);
 
@@ -40,18 +46,10 @@ test.describe('Environment settings (QC-742)', { tag: ['@regression'] }, () => {
         const input = secret.locator('app-secret-input input');
         await expect(input).toHaveAttribute('type', 'password');
         await expect(input).toHaveAttribute('autocomplete', 'new-password');
-        await expect(input, 'the box holds the stored value').toHaveValue(fromApi.get(id!) ?? '');
-        await expect(secret.locator('mat-hint')).not.toHaveText(/^\s*(Set|Not set)\s*$/);
-        await expect(secret.locator('[data-testid="secret-toggle"]')).toHaveAttribute('aria-label', 'Show value');
+        await expect(input, 'a secret loads blank').toHaveValue('');
+        await expect(secret.locator('mat-hint').filter({ hasText: SAVED_SECRET_HINT })).toHaveCount(saved.get(id!) ? 1 : 0);
+        await expect(secret.locator('app-secret-input button'), 'no button shows a secret').toHaveCount(0);
       }
-
-      const first = secrets.first();
-      await environment.reveal((await first.getAttribute('data-key'))!);
-      await first.locator('[data-testid="secret-toggle"]').click();
-      await expect(first.locator('app-secret-input input')).toHaveAttribute('type', 'text');
-      await expect(first.locator('[data-testid="secret-toggle"]')).toHaveAttribute('aria-pressed', 'true');
-      await first.locator('[data-testid="secret-toggle"]').press('Enter');
-      await expect(first.locator('app-secret-input input')).toHaveAttribute('type', 'password');
     },
   );
 

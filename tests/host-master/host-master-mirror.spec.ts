@@ -14,6 +14,7 @@ import {
 import { AdminApi, canUseAdminApi } from '@api/admin.api';
 import { HostEnvironmentPage, HostFeaturesPage } from '@pages/host-management.page';
 import { adminAccount } from '@utils/throwawayUsers';
+import { SAVED_SECRET_HINT } from '../../src/utils/secretHint';
 
 const SAFE_SETTING = { group: 'DispatchSnapshot', property: 'RateLimitPermitsPerHour', key: 'DispatchSnapshot:RateLimitPermitsPerHour' };
 
@@ -174,7 +175,9 @@ test.describe('HOST_MASTER copy of host features and environment (QC-737, Angula
         for (const secret of await environment.secretInputs().all()) {
           await expect(secret, 'a secret loads masked (QC-1176)').toHaveAttribute('type', 'password');
         }
-        await expect(environment.field('E2E:ProbeSecret').locator('[data-testid="secret-toggle"]')).toBeVisible();
+        await expect(environment.input('E2E:ProbeSecret'), 'a saved secret loads blank (QC-1196)').toHaveValue('');
+        await expect(environment.hint('E2E:ProbeSecret')).toContainText(SAVED_SECRET_HINT);
+        await expect(environment.field('E2E:ProbeSecret').locator('app-secret-input button')).toHaveCount(0);
         expect(await page.content()).not.toContain('e2e-qc744-made-up-secret');
       } finally {
         runMasterSeedScript('master-qc744-host.remove.sql');

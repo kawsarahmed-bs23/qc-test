@@ -145,9 +145,13 @@ export class ServiceSettingsPage extends BasePage {
     await expect(this.row(key).locator(`[data-list-item="${value}"]`)).toHaveCount(0);
   }
 
-  /** The eye button inside a secret's box (QC-1176): shows the full value, and masks it again. */
-  secretToggle(key: string): Locator {
-    return this.row(key).locator('[data-testid="secret-toggle"]');
+  hint(key: string): Locator {
+    return this.row(key).locator('mat-hint');
+  }
+
+  /** Buttons inside a secret's box. There are none: a saved secret is never shown (QC-1176). */
+  secretBoxButtons(key: string): Locator {
+    return this.row(key).locator('app-secret-input button');
   }
 
   secretClear(key: string): Locator {

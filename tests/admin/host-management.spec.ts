@@ -507,7 +507,7 @@ test.describe('Host features owned by HOST_MASTER (QC-775)', { tag: ['@write', '
 
 test.describe('Host environment (QC-739, Angular since QC-742)', { tag: ['@regression'] }, () => {
   test(
-    'HE-01 secrets load masked with an eye toggle (QC-1176), and every setting is keyed by its HOST_MASTER uuid (QC-744)',
+    'HE-01 secrets load blank and masked with no button to show them (QC-1176), and every setting is keyed by its HOST_MASTER uuid (QC-744)',
     { tag: '@smoke' },
     async ({ page, targetHost }) => {
       const environment = new HostEnvironmentPage(page);
@@ -524,8 +524,9 @@ test.describe('Host environment (QC-739, Angular since QC-742)', { tag: ['@regre
       for (const secret of await secrets.all()) {
         await expect(secret).toHaveAttribute('type', 'password');
         await expect(secret).toHaveAttribute('autocomplete', 'new-password');
+        await expect(secret).toHaveValue('');
       }
-      await expect(environment.secretFields().first().locator('[data-testid="secret-toggle"]')).toHaveAttribute('aria-label', 'Show value');
+      await expect(page.locator('app-secret-input button')).toHaveCount(0);
     },
   );
 

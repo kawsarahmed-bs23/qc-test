@@ -408,7 +408,7 @@ export class HostEnvironmentPage {
     return this.page.locator('[data-setting-id][data-key] app-secret-input input');
   }
 
-  /** Rows whose value is a secret (QC-1176): masked in app-secret-input, with the eye button to reveal it. */
+  /** Rows whose value is a secret (QC-1176): a blank, masked app-secret-input with no button to show it. */
   secretFields(): Locator {
     return this.rows().filter({ has: this.page.locator('app-secret-input') });
   }

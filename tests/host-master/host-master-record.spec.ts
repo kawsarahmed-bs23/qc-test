@@ -97,7 +97,7 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
     if (mark) removeChangeLogsSince(mark, adminAccount()!.email);
   });
 
-  test('REC-01 opening Environment takes host-only rows and missing secrets into HOST_MASTER, and the page and the Admin API carry each secret in full, masked on the page (QC-745: template keys need no host row; QC-1176)', async ({
+  test('REC-01 opening Environment takes host-only rows and missing secrets into HOST_MASTER, and neither the page nor the Admin API carries a secret value (QC-745: template keys need no host row; QC-1196)', async ({
     page,
     request,
     targetHost,
@@ -141,7 +141,7 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
 
     const secretHashes = hostSecretHashes();
     expect(secretHashes.length).toBeGreaterThan(0);
-    // QC-1176: each secret sits in full in its masked input, and nowhere else on the page (no text, no value attribute).
+    // QC-1196: no secret value is anywhere on the page (no input value, no text, no value attribute).
     const inInputs = await environment.secretInputs().evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
     const elsewhere = await page.evaluate(() => {
       const texts: string[] = [];
@@ -150,10 +150,10 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
       document.querySelectorAll('[value]').forEach((el) => texts.push(el.getAttribute('value') ?? ''));
       return texts;
     });
-    const keysIn = (found: string[]) => [...new Set(found.map((entry) => entry.split(' at ')[0]))].sort();
-    expect(keysIn(secretsFoundIn(inInputs, secretHashes)), 'every secret loads in full into its masked input').toEqual(
-      [...new Set(secretHashes.map((secret) => secret.key))].sort(),
-    );
+    expect(
+      inInputs.every((value) => value === ''),
+      'every secret loads blank',
+    ).toBe(true);
     expect(secretsFoundIn(elsewhere, secretHashes), 'no secret value is shown as text').toEqual([]);
 
     test.skip(!canUseAdminApi(), 'ADMIN_API_URL is not set.');
@@ -169,13 +169,11 @@ test.describe('HOST_MASTER is the record for host environment settings (QC-744)'
         expect(setting.settingUuid, setting.configurationKey).toMatch(GUID);
         expect(Object.keys(setting), setting.configurationKey).not.toContain('environmentSettingId');
         if (setting.isSensitive) {
-          expect(setting.hasValue, `${setting.configurationKey} value is sent in full (QC-1176)`).toBe(!!setting.value);
+          expect(setting.value === null, `${setting.configurationKey} value is not sent (QC-1196)`).toBe(true);
           expect(setting.hostValue, `${setting.configurationKey} hostValue (drift stays key-only)`).toBeNull();
         }
       }
-      expect(keysIn(secretsFoundIn(body, secretHashes)), 'every secret value is in the Admin API response (QC-1176)').toEqual(
-        [...new Set(secretHashes.map((secret) => secret.key))].sort(),
-      );
+      expect(secretsFoundIn(body, secretHashes), 'no secret value is in the Admin API response (QC-1196)').toEqual([]);
     }
   });
 
