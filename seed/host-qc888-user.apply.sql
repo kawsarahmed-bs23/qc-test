@@ -1,7 +1,7 @@
 -- QC-888: one throwaway host-database user, e2e.qc888.*@quarryconnect.test, for the EULA status and reset cases (EULA-*).
 --   $(UserId)          the host auth.Users.Id: the Identity user's Id when the user signs in through Identity
 --                      (Identity sub = host Id), or a fresh id for a user who never signs in.
---   $(Role)            the host role (Admin, Vendor, Driver).
+--   $(Role)            the host role (Admin, Vendor, Driver, Customer).
 --   $(OrganisationId)  the user's organisation (30 = the host, 34 = vendor TV, 38 = TV's truck Truck0001).
 --   $(Eula)            rejected: RejectedEULA = 1 with RejectedEULAOn = $(EulaOnUtc);
 --                      accepted: an auth.UserSignedEULAs row for the latest live doc created at $(EulaOnUtc);
@@ -21,8 +21,8 @@ DECLARE @EulaOnUtc datetime2 = CONVERT(datetime2, N'$(EulaOnUtc)', 120);
 
 IF @Email NOT LIKE N'e2e.qc888.%@quarryconnect.test'
     THROW 50001, 'The user email must start with e2e.qc888. and end with @quarryconnect.test.', 1;
-IF @Role NOT IN (N'Admin', N'Vendor', N'Driver')
-    THROW 50002, 'The role must be Admin, Vendor or Driver.', 1;
+IF @Role NOT IN (N'Admin', N'Vendor', N'Driver', N'Customer')
+    THROW 50002, 'The role must be Admin, Vendor, Driver or Customer.', 1;
 IF @Eula NOT IN (N'rejected', N'accepted', N'none')
     THROW 50003, 'Eula must be rejected, accepted or none.', 1;
 IF EXISTS (SELECT 1 FROM auth.Users WHERE Id = @UserId AND NormalizedEmail NOT LIKE N'E2E.QC888.%@QUARRYCONNECT.TEST')

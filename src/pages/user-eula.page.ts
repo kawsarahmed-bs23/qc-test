@@ -3,24 +3,22 @@ import { devices, expect, type Browser, type BrowserContext, type Locator, type 
 import { env } from '@config/env.config';
 import { BasePage } from '@pages/base.page';
 import { formatAppDateTime } from '@pages/app.page';
-import { IdentityLoginPage } from '@pages/identity-login.page';
+import { IdentityLoginPage, IdentityTwoStepPage } from '@pages/identity-login.page';
 import { AppSignInErrorView } from '@pages/sign-in-redirect.page';
 import { querySingleValue, queryIdentityDb, runIdentitySeedScript, runSeedScript } from '@utils/localDb';
 import type { ThrowawayUser } from '@utils/throwawayUsers';
 import { newAuthenticatorKey } from '@utils/totp';
 
 export const QC888_EMAIL_LIKE = 'e2e.qc888.%@quarryconnect.test';
-export const EULA_REJECTED_SIGN_IN = 'Terms of Use and Privacy Policy were rejected. Please contact the Administrator.';
-export const EULA_RESET_MESSAGE = 'Terms of Use and Privacy Policy acceptance reset. The user will be asked to accept at their next login.';
-export const EULA_NOT_REJECTED_MESSAGE = 'User has not rejected the Terms of Use and Privacy Policy.';
 export const EULA_ROUTE = '/legal/sign-user-agreement';
 
 export const HOST_ORGANISATION_ID = 30;
 export const VENDOR_ORGANISATION_ID = 34;
 export const VENDOR_TRUCK_ORGANISATION_ID = 38;
+export const CUSTOMER_ORGANISATION_ID = 36;
 
 export type EulaSeed = 'rejected' | 'accepted' | 'none';
-export type HostRole = 'Admin' | 'Vendor' | 'Driver';
+export type HostRole = 'Admin' | 'Vendor' | 'Driver' | 'Customer';
 
 export interface Qc888User {
   email: string;
@@ -156,15 +154,26 @@ export class AppUserSession {
     this.adminUserEdit = new AdminUserEditPage(page);
   }
 
-  /** Opens the app signed out, signs in at Identity with two-step verification and waits until the browser is back in the app. */
+  /**
+   * Opens the app signed out, signs in at Identity and waits until the browser is back in the app. Identity asks for two-step
+   * verification straight away when its policy wants it; otherwise the host API refuses an administrator and the app sends
+   * them back to Identity, which asks for the password again and then the code.
+   */
   static async signIn(browser: Browser, user: ThrowawayUser): Promise<AppUserSession> {
     const context = await newAppContext(browser);
     const page = await context.newPage();
     await openIdentitySignInFromApp(page);
     const identity = new IdentityLoginPage(page);
-    if (user.authenticatorKey) await identity.signInWithTwoStep(user, user.authenticatorKey);
-    else await identity.signIn(user);
-    await page.waitForURL((url) => url.origin === new URL(env.appUrl!).origin, { timeout: 30_000 });
+    await identity.signIn(user);
+    let state = await nextSignInState(page);
+    if (state === 'password-again') {
+      await identity.signIn(user);
+      state = await nextSignInState(page);
+    }
+    if (state === 'two-step') {
+      await new IdentityTwoStepPage(page).verify(user.authenticatorKey!);
+      await page.waitForURL((url) => url.origin === new URL(env.appUrl!).origin, { timeout: 30_000 });
+    }
     return new AppUserSession(context, page);
   }
 
@@ -178,19 +187,44 @@ export class AppUserSession {
     expect(await this.page.evaluate(() => localStorage.getItem('accessToken'))).toBeFalsy();
   }
 
-  /** After Reject the user must be signed out: on Identity's sign-in or signed-out page, or the app's #/authentication, with no app token. */
-  async expectSignedOutAfterReject(): Promise<void> {
+  /** After Reject or Sign out the user must be signed out: on Identity's sign-in or signed-out page, or the app's #/authentication, with no app token. */
+  async expectSignedOut(): Promise<void> {
     await expect
-      .poll(() => this.page.url(), { timeout: 30_000, message: 'the app signs the user out after Reject' })
+      .poll(() => this.page.url(), { timeout: 30_000, message: 'the app signs the user out' })
       .toMatch(new RegExp(`^(${escapeRegExp(env.identityUrl)}/Account/(Login|Logout|LoggedOut)|${escapeRegExp(env.appUrl ?? '')}/?#/authentication)`, 'i'));
     if (this.page.url().startsWith(env.appUrl ?? '')) {
-      expect(await this.page.evaluate(() => localStorage.getItem('accessToken')), 'no access token is left after Reject').toBeFalsy();
+      expect(await this.page.evaluate(() => localStorage.getItem('accessToken')), 'no access token is left after sign-out').toBeFalsy();
     }
   }
 
   async close(): Promise<void> {
     await this.context.close();
   }
+}
+
+type SignInState = 'pending' | 'two-step' | 'password-again' | 'in-app';
+
+/** Where the browser ends up after the password was submitted at Identity. */
+async function nextSignInState(page: Page): Promise<SignInState> {
+  const loginPath = /\/Account\/Login$/i;
+  await page.waitForURL((url) => !loginPath.test(url.pathname), { timeout: 30_000 });
+  let state: SignInState = 'pending';
+  await expect
+    .poll(
+      async () => {
+        const url = new URL(page.url());
+        if (/\/Account\/LoginWith2fa$/i.test(url.pathname)) state = 'two-step';
+        else if (loginPath.test(url.pathname)) state = 'password-again';
+        else if (url.origin === new URL(env.appUrl!).origin) {
+          const settled = await page.evaluate(() => !!localStorage.getItem('accessToken') || location.hash.startsWith('#/authentication')).catch(() => false);
+          state = settled ? 'in-app' : 'pending';
+        }
+        return state;
+      },
+      { message: 'the sign-in moves on from the password', timeout: 30_000 },
+    )
+    .not.toBe('pending');
+  return state;
 }
 
 export async function newAppContext(browser: Browser): Promise<BrowserContext> {
@@ -203,26 +237,19 @@ export async function newAppContext(browser: Browser): Promise<BrowserContext> {
   });
 }
 
-/** The EULA status row (`#eula-status`) and its Reset EULA action on a user edit page (QC-888). */
+/** The EULA status row (`#eula-status`) on a user edit page (QC-888). It has no action since QC-1282 (D140). */
 export class UserEulaStatus {
   readonly row: Locator;
   readonly resetButton: Locator;
-  readonly dialog: Locator;
-  readonly dialogConfirm: Locator;
-  readonly successToast: Locator;
 
-  constructor(private readonly page: Page) {
+  constructor(page: Page) {
     this.row = page.locator('#eula-status');
     this.resetButton = page.locator('#reset-eula');
-    this.dialog = page.getByRole('dialog');
-    this.dialogConfirm = this.dialog.getByRole('button', { name: 'Reset acceptance' });
-    this.successToast = page.locator('.success-snackbar');
   }
 
   async expectRejected(on: string): Promise<void> {
-    await expect(this.row).toHaveText(new RegExp(`^\\s*Terms of Use and Privacy Policy:\\s*Rejected on ${escapeRegExp(on)}\\s*Reset acceptance\\s*$`));
-    await expect(this.resetButton).toBeVisible();
-    await expect(this.resetButton).toBeEnabled();
+    await expect(this.row).toHaveText(new RegExp(`^\\s*Terms of Use and Privacy Policy:\\s*Rejected on ${escapeRegExp(on)}\\s*$`));
+    await expect(this.resetButton).toHaveCount(0);
   }
 
   async expectAccepted(on: string | RegExp): Promise<void> {
@@ -239,32 +266,6 @@ export class UserEulaStatus {
   async expectAbsent(): Promise<void> {
     await expect(this.row).toHaveCount(0);
     await expect(this.resetButton).toHaveCount(0);
-  }
-
-  async startReset(): Promise<void> {
-    await this.resetButton.click();
-    await expect(this.dialog).toBeVisible();
-  }
-
-  async expectConfirmFor(userName: string): Promise<void> {
-    await expect(this.dialog).toContainText('Reset acceptance');
-    await expect(this.dialog).toContainText(
-      `Reset the Terms of Use and Privacy Policy acceptance for ${userName}? They will be asked to accept at their next login.`,
-    );
-    await expect(this.dialogConfirm).toBeVisible();
-    await expect(this.dialog.getByRole('button', { name: 'Cancel' })).toBeVisible();
-  }
-
-  async confirmReset(): Promise<void> {
-    const reset = this.page.waitForResponse((r) => r.request().method() === 'POST' && /\/user-edit\/[^/]+\/reset-eula$/.test(new URL(r.url()).pathname));
-    await this.dialogConfirm.click();
-    const response = await reset;
-    expect(response.status(), 'reset-eula response status').toBe(200);
-    await expect(this.dialog).toHaveCount(0);
-  }
-
-  async expectSuccessToast(text: string): Promise<void> {
-    await expect(this.successToast.filter({ hasText: text })).toBeVisible();
   }
 }
 
@@ -300,12 +301,34 @@ export class SignUserAgreementPage extends BasePage {
   readonly root: Locator;
   readonly accept: Locator;
   readonly reject: Locator;
+  readonly agree: Locator;
+  readonly signOut: Locator;
+  /** The app shell around a signed-in page: side menu, header and footer. */
+  readonly sideMenu: Locator;
+  readonly header: Locator;
+  readonly footer: Locator;
 
   constructor(page: Page) {
     super(page);
     this.root = page.locator('app-sign-user-agreement');
-    this.accept = this.root.getByRole('button', { name: 'Accept' });
-    this.reject = this.root.getByRole('button', { name: 'Reject' });
+    this.accept = this.root.locator('#accept-terms');
+    this.reject = this.root.locator('#reject-terms');
+    this.agree = this.root.locator('#agree-terms input');
+    this.signOut = this.root.locator('#sign-out-terms');
+    this.sideMenu = page.locator('app-sidebar .sidebar-area');
+    this.header = page.locator('app-header .header-area');
+    this.footer = page.locator('app-footer .footer-area');
+  }
+
+  async expectNoAppShell(): Promise<void> {
+    await expect(this.sideMenu, 'no side menu on the agreement page').toBeHidden();
+    await expect(this.header, 'no header on the agreement page').toBeHidden();
+    await expect(this.footer, 'no footer on the agreement page').toBeHidden();
+  }
+
+  async expectAppShell(): Promise<void> {
+    await expect(this.sideMenu).toBeVisible();
+    await expect(this.header).toBeVisible();
   }
 
   async expectVisible(): Promise<void> {
@@ -314,11 +337,12 @@ export class SignUserAgreementPage extends BasePage {
     await expect(this.root.getByRole('link', { name: 'Terms of Use' })).toHaveAttribute('href', 'https://www.quarryconnect.com/terms');
     await expect(this.root.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', 'https://www.quarryconnect.com/privacy');
     await expect(this.root.locator('.eula-content')).not.toContainText('License Agreement');
-    await expect(this.accept).toBeEnabled();
+    await expect(this.accept, 'Accept waits for the agreement tick box').toBeDisabled();
   }
 
   async acceptAgreement(): Promise<void> {
-    const signed = this.page.waitForResponse((r) => r.request().method() === 'POST' && /usersignedeula/i.test(new URL(r.url()).pathname));
+    const signed = this.page.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/UserSignedEULAs\/Accept$/i.test(new URL(r.url()).pathname));
+    await this.agree.check();
     await this.accept.click();
     expect((await signed).ok(), 'the EULA accept request succeeds').toBe(true);
     await expect(this.page).not.toHaveURL(new RegExp(`#${escapeRegExp(EULA_ROUTE)}$`), { timeout: 30_000 });

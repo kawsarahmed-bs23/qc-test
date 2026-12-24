@@ -6,7 +6,6 @@ export type UserEditArea = 'manageusers' | 'vendor';
 export interface EulaStatusBody {
   status: 'accepted' | 'not-accepted' | 'rejected';
   statusDate: string | null;
-  canReset: boolean;
 }
 
 /** The host API's user-edit EULA endpoints (QC-888), called with the bearer token of a signed-in app page. */
@@ -25,10 +24,6 @@ export class UserEulaApi {
 
   userEdit(area: UserEditArea, userId: string): Promise<APIResponse> {
     return this.request.get(`${apiUrl()}/api/${area}/user-edit/${encodeURIComponent(userId)}`, { headers: this.headers() });
-  }
-
-  resetEula(area: UserEditArea, userId: string): Promise<APIResponse> {
-    return this.request.post(`${apiUrl()}/api/${area}/user-edit/${encodeURIComponent(userId)}/reset-eula`, { headers: this.headers(), data: {} });
   }
 
   async eulaStatus(area: UserEditArea, userId: string): Promise<EulaStatusBody> {

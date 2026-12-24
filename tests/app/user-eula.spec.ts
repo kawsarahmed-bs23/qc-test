@@ -1,7 +1,7 @@
-// QC-888: Admin > Users and Vendor > Users edit show the user's EULA status and let an administrator reset a rejected
-// EULA. Local only: every user is an e2e.qc888.*@quarryconnect.test throwaway seeded by seed/host-qc888-user.apply.sql
+// QC-888: Admin > Users and Vendor > Users edit show the user's EULA status. There is no reset since QC-1282 (D140): a
+// rejection never blocks sign-in, and the next acceptance clears it. Local only: every user is an e2e.qc888.*@quarryconnect.test throwaway seeded by seed/host-qc888-user.apply.sql
 // (and seed/identity-qc888-user.apply.sql for the users who sign in) and removed by host-qc888.remove.sql /
-// identity-qc888.remove.sql, with their EULA signatures and the auth.AuditChanges rows a reset writes.
+// identity-qc888.remove.sql, with their EULA signatures and the auth.AuditChanges rows a reject writes.
 // Admin > Users runs as a throwaway host admin of organisation 30 (two-step on), not the shared app admin; Vendor > Users
 // runs as a throwaway vendor of organisation 34 (TV), whose driver sits under TV's truck 38, because the local vendor
 // login has no host user.
@@ -10,9 +10,6 @@ import { env } from '@config/env.config';
 import { canSeedLocalDb, canUseIdentityDb } from '@utils/localDb';
 import {
   AppUserSession,
-  EULA_NOT_REJECTED_MESSAGE,
-  EULA_REJECTED_SIGN_IN,
-  EULA_RESET_MESSAGE,
   HOST_ORGANISATION_ID,
   VENDOR_ORGANISATION_ID,
   VENDOR_TRUCK_ORGANISATION_ID,
@@ -37,7 +34,7 @@ function minutesBetween(from: Date, to: Date): RegExp {
   return new RegExp(`(${[...shown].map((s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
 }
 
-test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@regression'] }, () => {
+test.describe('User Edit EULA status (QC-888, QC-1282)', { tag: ['@write', '@regression'] }, () => {
   test.describe.configure({ mode: 'serial' });
   test.skip(
     !canSeedLocalDb() || !canUseIdentityDb() || !env.admin || !env.appApiUrl || !env.appTimeZone,
@@ -88,7 +85,7 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
     expect(remainingQc888Rows(), 'no e2e.qc888 host users or EULA signatures are left').toBe(0);
   });
 
-  test('EULA-01 Admin > Users edit of a user who rejected the EULA shows "Rejected on <date>" in MM/dd/yyyy hh:mmtt and a Reset EULA button', async ({
+  test('EULA-01 Admin > Users edit of a user who rejected the EULA shows "Rejected on <date>" in MM/dd/yyyy hh:mmtt and no reset button', async ({
     userEulaApi,
   }) => {
     const edit = adminSession.adminUserEdit;
@@ -97,17 +94,17 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
 
     await userEulaApi.useTokenOf(adminSession.page);
     const status = await userEulaApi.eulaStatus('manageusers', rejected.userId);
-    expect(status).toEqual({ status: 'rejected', statusDate: appDateTime(REJECTED_ON), canReset: true });
+    expect(status).toEqual({ status: 'rejected', statusDate: appDateTime(REJECTED_ON) });
     expect(status.statusDate).toMatch(DISPLAY_FORMAT);
   });
 
-  test('EULA-02 Admin > Users edit of a user who signed the latest EULA shows "Accepted on <date>" and no Reset EULA button', async ({ userEulaApi }) => {
+  test('EULA-02 Admin > Users edit of a user who signed the latest EULA shows "Accepted on <date>"', async ({ userEulaApi }) => {
     const edit = adminSession.adminUserEdit;
     await edit.open(accepted.userId);
     await edit.eula.expectAccepted(appDateTime(ACCEPTED_ON));
 
     await userEulaApi.useTokenOf(adminSession.page);
-    expect(await userEulaApi.eulaStatus('manageusers', accepted.userId)).toEqual({ status: 'accepted', statusDate: appDateTime(ACCEPTED_ON), canReset: false });
+    expect(await userEulaApi.eulaStatus('manageusers', accepted.userId)).toEqual({ status: 'accepted', statusDate: appDateTime(ACCEPTED_ON) });
   });
 
   test('EULA-03 Admin > Users edit of a user with neither shows "Not yet accepted" and no button, and the create page shows no EULA row', async ({
@@ -118,51 +115,13 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
     await edit.eula.expectNotYetAccepted();
 
     await userEulaApi.useTokenOf(adminSession.page);
-    expect(await userEulaApi.eulaStatus('manageusers', pending.userId)).toEqual({ status: 'not-accepted', statusDate: null, canReset: false });
+    expect(await userEulaApi.eulaStatus('manageusers', pending.userId)).toEqual({ status: 'not-accepted', statusDate: null });
 
     await edit.open();
     await edit.eula.expectAbsent();
   });
 
-  test('EULA-04 resetting a rejected EULA from Admin > Users confirms first, shows the API message, shows "Not yet accepted" and clears the flag with one audit row', async () => {
-    expect(eulaDbState(rejected.userId)).toMatchObject({ rejected: true, audits: 0 });
-
-    const edit = adminSession.adminUserEdit;
-    await edit.open(rejected.userId);
-    await edit.eula.startReset();
-    await edit.eula.expectConfirmFor(rejected.email);
-    await edit.eula.confirmReset();
-    await edit.eula.expectSuccessToast(EULA_RESET_MESSAGE);
-    await edit.eula.expectNotYetAccepted();
-
-    expect(eulaDbState(rejected.userId)).toEqual({ rejected: false, rejectedOn: null, signatures: 0, audits: 1 });
-
-    await edit.open(pending.userId);
-    await edit.open(rejected.userId);
-    await edit.eula.expectNotYetAccepted();
-  });
-
-  test('EULA-05 the reset endpoints answer 400 "User has not rejected the EULA." for a user who has not rejected it, 404 for an unknown user, and change nothing', async ({
-    userEulaApi,
-  }) => {
-    await userEulaApi.useTokenOf(adminSession.page);
-    const before = eulaDbState(pending.userId);
-
-    const notRejected = await userEulaApi.resetEula('manageusers', pending.userId);
-    expect(notRejected.status()).toBe(400);
-    expect(JSON.stringify(await notRejected.json())).toContain(EULA_NOT_REJECTED_MESSAGE);
-
-    const alreadyReset = await userEulaApi.resetEula('manageusers', rejected.userId);
-    expect(alreadyReset.status()).toBe(400);
-    expect(JSON.stringify(await alreadyReset.json())).toContain(EULA_NOT_REJECTED_MESSAGE);
-
-    expect((await userEulaApi.resetEula('manageusers', 'e2e-qc888-no-such-user')).status()).toBe(404);
-
-    expect(eulaDbState(pending.userId)).toEqual(before);
-    expect(eulaDbState(rejected.userId).audits).toBe(1);
-  });
-
-  test("EULA-06 Vendor > Users edit of a driver under the vendor's truck shows the status and resets a rejected EULA", async ({ browser, userEulaApi }) => {
+  test("EULA-06 Vendor > Users edit of a driver under the vendor's truck shows the status with no reset button", async ({ browser, userEulaApi }) => {
     const session = await AppUserSession.signIn(browser, vendor.signIn!);
     try {
       await session.expectSignedIn();
@@ -172,21 +131,7 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
       await edit.eula.expectRejected(appDateTime(DRIVER_REJECTED_ON));
 
       await userEulaApi.useTokenOf(session.page);
-      expect(await userEulaApi.eulaStatus('vendor', vendorDriver.userId)).toEqual({
-        status: 'rejected',
-        statusDate: appDateTime(DRIVER_REJECTED_ON),
-        canReset: true,
-      });
-      const notRejected = await userEulaApi.resetEula('vendor', vendor.userId);
-      expect(notRejected.status()).toBe(400);
-      expect(JSON.stringify(await notRejected.json())).toContain(EULA_NOT_REJECTED_MESSAGE);
-
-      await edit.eula.startReset();
-      await edit.eula.expectConfirmFor(vendorDriver.email);
-      await edit.eula.confirmReset();
-      await edit.eula.expectSuccessToast(EULA_RESET_MESSAGE);
-      await edit.eula.expectNotYetAccepted();
-      expect(eulaDbState(vendorDriver.userId)).toEqual({ rejected: false, rejectedOn: null, signatures: 0, audits: 1 });
+      expect(await userEulaApi.eulaStatus('vendor', vendorDriver.userId)).toEqual({ status: 'rejected', statusDate: appDateTime(DRIVER_REJECTED_ON) });
 
       await edit.open();
       await edit.eula.expectAbsent();
@@ -195,24 +140,10 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
     }
   });
 
-  test('EULA-07 a rejected user is refused at sign-in; after a reset they land on the agreement, accept it, and Admin > Users shows Accepted', async ({
+  test('EULA-07 a user who rejected the EULA can still sign in, lands on the agreement, and accepting clears the rejection and shows Accepted', async ({
     browser,
-    userEulaApi,
   }) => {
-    const refused = await AppUserSession.signIn(browser, signer.signIn!);
-    try {
-      await refused.expectRefused(EULA_REJECTED_SIGN_IN);
-    } finally {
-      await refused.close();
-    }
     expect(eulaDbState(signer.userId)).toMatchObject({ rejected: true, signatures: 0 });
-
-    await userEulaApi.useTokenOf(adminSession.page);
-    const reset = await userEulaApi.resetEula('manageusers', signer.userId);
-    expect(reset.status()).toBe(200);
-    const body = await reset.json();
-    expect(body.message).toBe(EULA_RESET_MESSAGE);
-    expect(body.data).toMatchObject({ status: 'not-accepted', canReset: false });
 
     const started = new Date();
     const session = await AppUserSession.signIn(browser, signer.signIn!);
@@ -224,7 +155,7 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
     }
     const finished = new Date();
 
-    expect(eulaDbState(signer.userId)).toMatchObject({ rejected: false, signatures: 1 });
+    expect(eulaDbState(signer.userId)).toMatchObject({ rejected: false, rejectedOn: null, signatures: 1 });
     await adminSession.adminUserEdit.open(signer.userId);
     await adminSession.adminUserEdit.eula.expectAccepted(minutesBetween(started, finished));
   });
@@ -251,7 +182,7 @@ test.describe('User Edit EULA status and reset (QC-888)', { tag: ['@write', '@re
       await edit.open(rejecter.userId);
       await edit.eula.expectRejected(appDateTime(rejectedOn));
 
-      await session.expectSignedOutAfterReject();
+      await session.expectSignedOut();
     } finally {
       await session.close();
     }
