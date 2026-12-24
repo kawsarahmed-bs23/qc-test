@@ -43,6 +43,7 @@ test.describe('Nothing of the Host is usable before the Terms are accepted (QC-1
   let accepted: Qc888User;
   let photo: Qc888User;
   let expired: Qc888User;
+  let rejecter: Qc888User;
   let session: AppUserSession | undefined;
 
   test.beforeAll(() => {
@@ -52,6 +53,7 @@ test.describe('Nothing of the Host is usable before the Terms are accepted (QC-1
     leaver = seedQc888User({ name: 'gate-leaver', role: 'Admin', organisationId: HOST_ORGANISATION_ID, eula: 'none', canSignIn: true });
     accepted = seedQc888User({ name: 'gate-accepted', role: 'Admin', organisationId: HOST_ORGANISATION_ID, eula: 'accepted', canSignIn: true });
     photo = seedQc888User({ name: 'gate-photo', role: 'Admin', organisationId: HOST_ORGANISATION_ID, eula: 'none', canSignIn: true });
+    rejecter = seedQc888User({ name: 'gate-rejecter', role: 'Admin', organisationId: HOST_ORGANISATION_ID, eula: 'none', canSignIn: true });
     expired = seedQc888User({ name: 'gate-expired', role: 'Admin', organisationId: HOST_ORGANISATION_ID, eula: 'none', canSignIn: true });
   });
 
@@ -227,6 +229,20 @@ test.describe('Nothing of the Host is usable before the Terms are accepted (QC-1
         })
         .toBe(true);
       expect(eulaDbState(expired.userId), 'nothing was accepted').toMatchObject({ signatures: 0 });
+    } finally {
+      await own.close();
+    }
+  });
+
+  test('GATE-08 (TC-10) Reject signs out through Identity and the app sign-in page says why', async ({ browser }) => {
+    const own = await AppUserSession.signIn(browser, rejecter.signIn!);
+    try {
+      await own.agreement.expectVisible();
+      await own.agreement.rejectAgreement();
+
+      await expect(own.page, 'back in the app after the Identity sign-out').toHaveURL(/#\/authentication/, { timeout: 30_000 });
+      await expect(own.page.locator('app-sign-in')).toContainText(TERMS_REFUSAL_MESSAGE, { timeout: 15_000 });
+      expect(eulaDbState(rejecter.userId)).toMatchObject({ rejected: true, signatures: 0 });
     } finally {
       await own.close();
     }
