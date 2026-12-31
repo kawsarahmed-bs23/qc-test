@@ -566,12 +566,13 @@ test.describe(
 
     test('TSUB-13 marking a thread seen is 200 and sets SeenByDriverAt in DRIVERS', async () => {
       expect(work.id, 'TSUB-01 made the assignment').toBeGreaterThan(0);
+      // QC-1212: the Host signs a typed message with the sender's first name, so DRIVERS holds more than the typed text.
       const body = `${MARKER} seen ${Date.now()}`;
       const dispatched = await host.sendDispatchMessage(driverId, work.id, body);
       expect(dispatched.status(), await dispatched.text()).toBe(200);
       const unseen = () =>
         driversNumber(
-          `SELECT COUNT(*) FROM app.Messages WHERE OrderAssignmentUUID = '${work.uuid}' AND MessageBody = ${sqlText(body)} AND SeenByDriverAt IS NULL`,
+          `SELECT COUNT(*) FROM app.Messages WHERE OrderAssignmentUUID = '${work.uuid}' AND CHARINDEX(${sqlText(body)}, MessageBody) = 1 AND SeenByDriverAt IS NULL`,
         );
       await expect.poll(unseen, { message: 'MessageSent reaches DRIVERS unseen', ...QUEUE }).toBe(1);
 
@@ -580,7 +581,7 @@ test.describe(
       expect(unseen(), 'the message is seen').toBe(0);
       expect(
         driversNumber(
-          `SELECT COUNT(*) FROM app.Messages WHERE OrderAssignmentUUID = '${work.uuid}' AND MessageBody = ${sqlText(body)} AND SeenByDriverAt IS NOT NULL`,
+          `SELECT COUNT(*) FROM app.Messages WHERE OrderAssignmentUUID = '${work.uuid}' AND CHARINDEX(${sqlText(body)}, MessageBody) = 1 AND SeenByDriverAt IS NOT NULL`,
         ),
       ).toBe(1);
     });
@@ -591,7 +592,7 @@ test.describe(
       expect((await host.sendDispatchMessage(driverId, work.id, body)).status()).toBe(200);
       const unseen = () =>
         driversNumber(
-          `SELECT COUNT(*) FROM app.Messages WHERE OrderAssignmentUUID = '${work.uuid}' AND MessageBody = ${sqlText(body)} AND SeenByDriverAt IS NULL`,
+          `SELECT COUNT(*) FROM app.Messages WHERE OrderAssignmentUUID = '${work.uuid}' AND CHARINDEX(${sqlText(body)}, MessageBody) = 1 AND SeenByDriverAt IS NULL`,
         );
       await expect.poll(unseen, { message: 'MessageSent reaches DRIVERS unseen', ...QUEUE }).toBe(1);
 
