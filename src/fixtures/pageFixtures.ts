@@ -14,6 +14,7 @@ import { JobDraftPage } from '@pages/job-draft.page';
 import { PlatformAdminsPage, PlatformSettingsPage } from '@pages/platform.page';
 import { HostReadinessCard, SettingTemplatePage } from '@pages/setting-template.page';
 import { IdentityBrandingView, IdentityLoginPage, IdentityLogoutPage, IdentityPasswordResetPage, IdentityTwoStepPage } from '@pages/identity-login.page';
+import { TicketCorrectionsPage } from '@pages/ticket-corrections.page';
 import { AppSignInPage, CommsPage, DispatchOrdersPage, PlanVsLivePage, TicketActivityPage } from '@pages/app.page';
 import { CommsDayPage } from '@pages/comms-day.page';
 import { CommsThreadHeaderPage } from '@pages/comms-layout.page';
@@ -117,6 +118,7 @@ type TestFixtures = {
   appSignInPage: AppSignInPage;
   planVsLivePage: PlanVsLivePage;
   ticketActivityPage: TicketActivityPage;
+  ticketCorrectionsPage: TicketCorrectionsPage;
   commsPage: CommsPage;
   dispatchOrdersPage: DispatchOrdersPage;
   dispatchCustomerFilterPage: DispatchCustomerFilterPage;
@@ -319,6 +321,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   },
   ticketActivityPage: async ({ page }, use) => {
     await use(new TicketActivityPage(page));
+  },
+  ticketCorrectionsPage: async ({ page }, use) => {
+    await use(new TicketCorrectionsPage(page));
   },
   commsPage: async ({ page }, use) => {
     await use(new CommsPage(page));
