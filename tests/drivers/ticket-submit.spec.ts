@@ -417,14 +417,7 @@ test.describe(
       test.setTimeout(240_000);
       await expect.poll(() => readDone(work.ticketUuid), { message: 'the reader is idle before the new photo', ...OCR }).toBe(true);
 
-      if (Number(driversTicket(work.ticketUuid, 'Status')) !== 30) {
-        const refused = await driver.upload(work.tripUuid, ticketFile(otherPhoto));
-        expect(refused.status(), await refused.text()).toBe(409);
-        expect(await refused.text(), 'the Host rule: a read ticket keeps its photo').toContain('already has a scale ticket');
-        expect(driversTicket(work.ticketUuid, 'ImageKey'), 'the photo is unchanged').toBe(work.firstKey);
-        return;
-      }
-
+      // D141 (QC-1287): until Submit a photo can be replaced, also when it has already been read.
       const replaced = await driver.upload(work.tripUuid, ticketFile(otherPhoto));
       expect(replaced.status(), await replaced.text()).toBe(202);
       expect(isReplayed(replaced), 'a different photo is not a replay').toBe(false);
