@@ -238,3 +238,11 @@ export function restoreIdentityPassword(where: string, snapshot: IdentityPasswor
 function sqlText(value: string | null): string {
   return value === null ? 'NULL' : `N'${value.replace(/'/g, "''")}'`;
 }
+
+/**
+ * A SQL predicate: the column starts with the text. The Host appends the sender's first name to a typed Dispatch
+ * message (QC-1212), so the stored body is longer than what was typed.
+ */
+export function sqlStartsWith(column: string, text: string): string {
+  return `CHARINDEX(N'${text.replace(/'/g, "''")}', ${column}) = 1`;
+}

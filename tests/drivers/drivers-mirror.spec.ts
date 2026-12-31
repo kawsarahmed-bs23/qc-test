@@ -13,6 +13,7 @@ import {
   runDriversSeedScript,
   runIdentitySeedScript,
   runSeedScript,
+  sqlStartsWith,
 } from '@utils/localDb';
 import {
   driverWorkRoutes,
@@ -571,7 +572,7 @@ test.describe('Drivers API serves driver work from the DRIVERS mirror (QC-825)',
     const body = `e2e-qc825 dispatch ${Date.now()}`;
     const sent = await dispatcher.sendDispatchMessage(seeded.userId, offered.id, body);
     expect(sent.status(), `the host stores the dispatch message: ${sent.status() === 200 ? '' : await sent.text()}`).toBe(200);
-    const stored = `FROM app.Messages m WHERE m.OrderAssignmentID_FK = ${offered.id} AND m.MessageBody = ${sqlText(body)} AND m.Direction = 20 AND m.Channel = 20`;
+    const stored = `FROM app.Messages m WHERE m.OrderAssignmentID_FK = ${offered.id} AND ${sqlStartsWith('m.MessageBody', body)} AND m.Direction = 20 AND m.Channel = 20`;
     expect(hostNumber(`SELECT COUNT(*) ${stored}`), 'one outbound in-app message on the offered job').toBe(1);
     const hostMessageUuid = hostValue(`SELECT LOWER(CONVERT(nvarchar(36), m.MessageUUID)) ${stored}`)!;
 
@@ -580,7 +581,9 @@ test.describe('Drivers API serves driver work from the DRIVERS mirror (QC-825)',
         async () => {
           const thread = await api.thread(offered.uuid);
           const messages = ((await thread.json()).data?.messages ?? []) as { messageUuid: string; messageBody: string; isFromDispatch: boolean }[];
-          return messages.filter((m) => m.messageBody === body).map((m) => ({ uuid: m.messageUuid.toLowerCase(), fromDispatch: m.isFromDispatch }));
+          return messages
+            .filter((m) => m.messageBody.startsWith(`${body}\n- `))
+            .map((m) => ({ uuid: m.messageUuid.toLowerCase(), fromDispatch: m.isFromDispatch }));
         },
         { message: "the dispatch message reaches the driver's thread in DRIVERS with the host MessageUUID", timeout: SNAPSHOT_WINDOW, ...POLL },
       )

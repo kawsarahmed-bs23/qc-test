@@ -50,6 +50,7 @@ DELETE app.Tickets WHERE TicketID IN (SELECT Id FROM @Tickets);
 DELETE app.TicketBatches WHERE UserID_FK IN (SELECT Id FROM @Users);
 
 UPDATE app.Messages SET ReplyToMessageID_FK = NULL WHERE ReplyToMessageID_FK IN (SELECT Id FROM @Messages);
+DELETE app.MessageReplyLinks WHERE MessageID_FK IN (SELECT Id FROM @Messages);
 DELETE app.Messages WHERE MessageID IN (SELECT Id FROM @Messages);
 
 DELETE app.TripNotes WHERE OrderAssignmentID_FK IN (SELECT Id FROM @Assignments);

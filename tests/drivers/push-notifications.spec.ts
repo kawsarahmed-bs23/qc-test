@@ -9,6 +9,7 @@ import {
   querySingleValue,
   runDriversSeedScript,
   runSeedScript,
+  sqlStartsWith,
 } from '@utils/localDb';
 import { HostDriverEventsApi } from '@api/driver-events.api';
 import { HostAssignmentsApi, type AssignmentSave } from '@api/host-assignments.api';
@@ -361,7 +362,7 @@ test.describe(
       const sent = await host.sendDispatchMessage(driverId, offer.id, text);
       expect(sent.status(), await sent.text()).toBe(200);
       const messageUuid = (
-        hostValue(`SELECT LOWER(CONVERT(nvarchar(36), MessageUUID)) FROM app.Messages WHERE MessageBody = ${sqlText(text)}`) ?? ''
+        hostValue(`SELECT LOWER(CONVERT(nvarchar(36), MessageUUID)) FROM app.Messages WHERE ${sqlStartsWith('MessageBody', text)}`) ?? ''
       ).toLowerCase();
       expect(messageUuid, 'the host stored the message').toMatch(/^[0-9a-f-]{36}$/);
       await expect
@@ -408,14 +409,14 @@ test.describe(
       expect([first.status(), second.status(), created.status], created.text).toEqual([200, 200, 201]);
       const burstUuid = assignmentUuid(Number(created.data));
       const threads = driversValue(
-        `SELECT STRING_AGG(LOWER(CONVERT(nvarchar(36), OrderAssignmentUUID)), ',') FROM app.Messages WHERE MessageBody LIKE N'${MARKER} burst % ${run}'`,
+        `SELECT STRING_AGG(LOWER(CONVERT(nvarchar(36), OrderAssignmentUUID)), ',') FROM app.Messages WHERE MessageBody LIKE N'${MARKER} burst % ${run}%'`,
       );
       test
         .info()
         .annotations.push({ type: 'burst-offer', description: burstUuid }, { type: 'message-threads-at-send', description: threads ?? 'not yet in DRIVERS' });
 
       const pushes = await onePushEach(mark, [enToken, esToken]);
-      const data = { type: 'summary', jobOffers: 1, messages: 2, hostUuid };
+      const data = { type: 'summary', jobOffers: 1, messages: 2, ticketRejections: 0, hostUuid };
       expect(pushes[enToken]).toEqual({
         to: enToken,
         title: hostName,
@@ -496,7 +497,7 @@ test.describe(
         const sent = await host.sendDispatchMessage(driverId, offer.id, text);
         expect(sent.status(), await sent.text()).toBe(200);
         await expect
-          .poll(() => driversNumber(`SELECT COUNT(*) FROM app.Messages WHERE MessageBody = ${sqlText(text)}`), {
+          .poll(() => driversNumber(`SELECT COUNT(*) FROM app.Messages WHERE ${sqlStartsWith('MessageBody', text)}`), {
             message: 'MessageSent reaches DRIVERS',
             ...QUEUE,
           })

@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect } from '@fixtures/pageFixtures';
 import { env, TEST_DATA_DIR } from '@config/env.config';
-import { canSeedLocalDb, canUseDriversDb, canUseIdentityDb, queryDriversDb, querySingleValue } from '@utils/localDb';
+import { canSeedLocalDb, canUseDriversDb, canUseIdentityDb, queryDriversDb, querySingleValue, sqlStartsWith } from '@utils/localDb';
 import { HostDriversMode, type DriversMode } from '@api/sms-routing.api';
 import { HostAssignmentsApi } from '@api/host-assignments.api';
 import { HostDriverEventsApi } from '@api/driver-events.api';
@@ -665,7 +665,7 @@ test.describe('Driver flows: registration by invite and a three-load job hauled 
     const sent = await events.sendDispatchMessage(person.userId, extra.edit.id, body);
     expect(sent.status(), await sent.text()).toBe(200);
     const stored = hostValue(
-      `SELECT CONCAT(LOWER(CONVERT(nvarchar(36), m.MessageUUID)), '|', LOWER(CONVERT(nvarchar(36), a.OrderAssignmentUUID))) FROM app.Messages m JOIN app.OrderAssignments a ON a.OrderAssignmentID = m.OrderAssignmentID_FK WHERE m.DriverUserID_FK = N'${person.userId}' AND m.MessageBody = N'${body}'`,
+      `SELECT CONCAT(LOWER(CONVERT(nvarchar(36), m.MessageUUID)), '|', LOWER(CONVERT(nvarchar(36), a.OrderAssignmentUUID))) FROM app.Messages m JOIN app.OrderAssignments a ON a.OrderAssignmentID = m.OrderAssignmentID_FK WHERE m.DriverUserID_FK = N'${person.userId}' AND ${sqlStartsWith('m.MessageBody', body)}`,
     );
     expect(stored, 'the host stored the dispatcher message').not.toBeNull();
     const [messageUuid, assignmentUuid] = stored!.split('|');

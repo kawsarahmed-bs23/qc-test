@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from '@fixtures/pageFixtures';
-import { canSeedLocalDb, canUseIdentityDb, querySingleValue, runSeedScript } from '@utils/localDb';
+import { canSeedLocalDb, canUseIdentityDb, querySingleValue, runSeedScript, sqlStartsWith } from '@utils/localDb';
 import { HostApi } from '@api/drivers-mirror.api';
 import { withCursor } from '@api/driver-sync.api';
 import { HostDriverSyncApi, type HostSyncPayload } from '@api/host-driver-sync.api';
@@ -185,7 +185,7 @@ test.describe('Host API local-first driver sync: delta reads, batched writes and
     const sent = await (await dispatcher()).sendDispatchMessage(seeded.userId, seeded.ids.chat, body);
     expect(sent.status(), `the host stores the dispatch message: ${sent.status() === 200 ? '' : await sent.text()}`).toBe(200);
     const stored = hostValue(
-      `SELECT CONCAT(COUNT(*), '|', MIN(MessageID), '|', MIN(OrderAssignmentID_FK)) FROM app.Messages WHERE MessageBody = ${sqlText(body)}`,
+      `SELECT CONCAT(COUNT(*), '|', MIN(MessageID), '|', MIN(OrderAssignmentID_FK)) FROM app.Messages WHERE ${sqlStartsWith('MessageBody', body)}`,
     )!;
     const [count, messageId, threadId] = stored.split('|').map(Number);
     expect(count, `the host stored the dispatch message once (${stored})`).toBe(1);
@@ -200,7 +200,7 @@ test.describe('Host API local-first driver sync: delta reads, batched writes and
         isFromDispatch: m.isFromDispatch,
         orderAssignmentId: m.orderAssignmentId,
       })),
-    ).toEqual([{ messageId, messageBody: body, isFromDispatch: true, orderAssignmentId: seeded.ids.chat }]);
+    ).toEqual([{ messageId, messageBody: expect.stringContaining(`${body}\n- `), isFromDispatch: true, orderAssignmentId: seeded.ids.chat }]);
     expect(
       delta.assignments.every((a) => a.orderAssignmentId === seeded.ids.chat),
       'no other assignment changed',

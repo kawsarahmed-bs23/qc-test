@@ -13,6 +13,7 @@ import {
   runDriversSeedScript,
   runIdentitySeedScript,
   runSeedScript,
+  sqlStartsWith,
 } from '@utils/localDb';
 import type { APIRequestContext } from '@playwright/test';
 import { HostApi } from '@api/drivers-mirror.api';
@@ -136,7 +137,7 @@ test.describe('Drivers API local-first sync: delta reads, batched writes, idempo
     const sent = await dispatcher.sendDispatchMessage(seeded.userId, seeded.ids[role], body);
     expect(sent.status(), `the host stores the dispatch message: ${sent.status() === 200 ? '' : await sent.text()}`).toBe(200);
     const stored = hostValue(
-      `SELECT CONCAT(COUNT(*), '|', MIN(LOWER(CONVERT(nvarchar(36), m.MessageUUID))), '|', MIN(LOWER(CONVERT(nvarchar(36), oa.OrderAssignmentUUID)))) FROM app.Messages m JOIN app.OrderAssignments oa ON oa.OrderAssignmentID = m.OrderAssignmentID_FK WHERE m.MessageBody = ${sqlText(body)}`,
+      `SELECT CONCAT(COUNT(*), '|', MIN(LOWER(CONVERT(nvarchar(36), m.MessageUUID))), '|', MIN(LOWER(CONVERT(nvarchar(36), oa.OrderAssignmentUUID)))) FROM app.Messages m JOIN app.OrderAssignments oa ON oa.OrderAssignmentID = m.OrderAssignmentID_FK WHERE ${sqlStartsWith('m.MessageBody', body)}`,
     )!;
     const [count, messageUuid, threadUuid] = stored.split('|');
     expect(count, `the host stored the dispatch message once (${stored})`).toBe('1');
@@ -148,7 +149,7 @@ test.describe('Drivers API local-first sync: delta reads, batched writes, idempo
       .poll(
         () =>
           driversValue(
-            `SELECT STRING_AGG(LOWER(CONVERT(nvarchar(36), MessageUUID)), ',') FROM app.Messages WHERE MessageBody = ${sqlText(body)} AND ${driversColumns().driverUser} = ${sqlText(seeded.userId)}`,
+            `SELECT STRING_AGG(LOWER(CONVERT(nvarchar(36), MessageUUID)), ',') FROM app.Messages WHERE ${sqlStartsWith('MessageBody', body)} AND ${driversColumns().driverUser} = ${sqlText(seeded.userId)}`,
           ),
         {
           message: 'MessageSent brings the dispatch message into DRIVERS',
@@ -343,7 +344,7 @@ test.describe('Drivers API local-first sync: delta reads, batched writes, idempo
         isFromDispatch: m.isFromDispatch,
         orderAssignmentUuid: m.orderAssignmentUuid,
       })),
-    ).toEqual([{ messageUuid, messageBody: body, isFromDispatch: true, orderAssignmentUuid: threadUuid }]);
+    ).toEqual([{ messageUuid, messageBody: expect.stringContaining(`${body}\n- `), isFromDispatch: true, orderAssignmentUuid: threadUuid }]);
     expect({ assignments: delta.assignments.map((a) => a.orderAssignmentUuid), trips: delta.trips, deleted: delta.deleted }, 'nothing else changed').toEqual({
       assignments: [],
       trips: [],
@@ -449,7 +450,7 @@ test.describe('Drivers API local-first sync: delta reads, batched writes, idempo
       .toBeGreaterThan(0);
     await new Promise((resolve) => setTimeout(resolve, PUSH_SETTLE_MS));
     const handedOver = hostValue(
-      `SELECT CONVERT(varchar(23), MIN(c.ProcessedAt), 126) FROM app.DriverMirrorChanges c JOIN app.Messages m ON m.MessageID = c.MessageID_FK WHERE m.MessageBody = ${sqlText(pushBody)} AND c.UserID_FK = ${sqlText(seeded.userId)}`,
+      `SELECT CONVERT(varchar(23), MIN(c.ProcessedAt), 126) FROM app.DriverMirrorChanges c JOIN app.Messages m ON m.MessageID = c.MessageID_FK WHERE ${sqlStartsWith('m.MessageBody', pushBody)} AND c.UserID_FK = ${sqlText(seeded.userId)}`,
     );
     const mirroredAt = handedOver ? Date.parse(`${handedOver}Z`) : 0;
     const all = stub!.pushesTo(mark, token);
@@ -464,7 +465,7 @@ test.describe('Drivers API local-first sync: delta reads, batched writes, idempo
         type: 'host-changes-since-message',
         description:
           hostValue(
-            `SELECT STRING_AGG(CONCAT(CONVERT(varchar(12), c.Created, 114), ' oa=', ISNULL(CONVERT(varchar(10), c.OrderAssignmentID_FK), '-'), ' msg=', ISNULL(CONVERT(varchar(10), c.MessageID_FK), '-'), ' done=', CONVERT(varchar(12), c.ProcessedAt, 114)), ' | ') FROM app.DriverMirrorChanges c WHERE c.UserID_FK = ${sqlText(seeded.userId)} AND c.Created >= DATEADD(SECOND, -2, (SELECT MIN(SentAt) FROM app.Messages WHERE MessageBody = ${sqlText(pushBody)}))`,
+            `SELECT STRING_AGG(CONCAT(CONVERT(varchar(12), c.Created, 114), ' oa=', ISNULL(CONVERT(varchar(10), c.OrderAssignmentID_FK), '-'), ' msg=', ISNULL(CONVERT(varchar(10), c.MessageID_FK), '-'), ' done=', CONVERT(varchar(12), c.ProcessedAt, 114)), ' | ') FROM app.DriverMirrorChanges c WHERE c.UserID_FK = ${sqlText(seeded.userId)} AND c.Created >= DATEADD(SECOND, -2, (SELECT MIN(SentAt) FROM app.Messages WHERE ${sqlStartsWith('MessageBody', pushBody)}))`,
           ) ?? 'none',
       },
       { type: 'chat-assignment-id', description: `${seeded.ids.chat}` },
@@ -474,7 +475,7 @@ test.describe('Drivers API local-first sync: delta reads, batched writes, idempo
     expect(message).toMatchObject({
       to: token,
       title: expect.stringMatching(/^Message from /),
-      body: env.pushShowContent ? pushBody : 'Open the app to see it.',
+      body: env.pushShowContent ? expect.stringContaining(pushBody) : 'Open the app to see it.',
       sound: 'default',
       data: { type: 'message', hostUuid: hostUuid.toLowerCase() },
       _contentAvailable: true,

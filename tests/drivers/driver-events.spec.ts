@@ -2,7 +2,16 @@ import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect } from '@fixtures/pageFixtures';
-import { canSeedLocalDb, canUseDriversDb, driversColumns, queryDriversDb, querySingleValue, runDriversSeedScript, runSeedScript } from '@utils/localDb';
+import {
+  canSeedLocalDb,
+  canUseDriversDb,
+  driversColumns,
+  queryDriversDb,
+  querySingleValue,
+  runDriversSeedScript,
+  runSeedScript,
+  sqlStartsWith,
+} from '@utils/localDb';
 import { DriverEventsApi, HostDriverEventsApi } from '@api/driver-events.api';
 import { HostAssignmentsApi, type AssignmentSave } from '@api/host-assignments.api';
 import { isDriversApiReachable, PasswordGrantApi } from '@api/password-grant.api';
@@ -260,7 +269,7 @@ test.describe('Host and Drivers API exchange named Wolverine events instead of t
     const dispatched = await host.sendDispatchMessage(driverId, work.id, dispatchBody);
     expect(dispatched.status(), await dispatched.text()).toBe(200);
     const hostMessageUuid = hostValue(
-      `SELECT LOWER(CONVERT(nvarchar(36), MessageUUID)) FROM app.Messages WHERE OrderAssignmentID_FK = ${work.id} AND MessageBody = ${sqlText(dispatchBody)}`,
+      `SELECT LOWER(CONVERT(nvarchar(36), MessageUUID)) FROM app.Messages WHERE OrderAssignmentID_FK = ${work.id} AND ${sqlStartsWith('MessageBody', dispatchBody)}`,
     );
     expect(hostMessageUuid, 'the host stored the dispatcher message').toMatch(/^[0-9a-f-]{36}$/);
     await expect
