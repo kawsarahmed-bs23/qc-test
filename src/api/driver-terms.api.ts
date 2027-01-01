@@ -68,7 +68,7 @@ export function signedTerms(userId: string): SignedTerms[] {
   });
 }
 
-/** The Host's own auth.UserSignedEULAs rows of one host user (QC-986 stores the version DRIVERS reports in LinkEstablished). */
+/** The Host's own auth.UserSignedEULAs rows of one host user (the invite tick or the agreement page; nothing comes from DRIVERS, QC-1306). */
 export function hostSignedTerms(hostUserId: string): { version: string; createdDate: string; textIsNull: boolean }[] {
   const rows = querySingleValue(
     `SELECT STRING_AGG(CONCAT(EULAVersion, '|', CONVERT(varchar(23), CreatedDate, 126), '|', IIF(UserEULADocText IS NULL, 1, 0)), ';') WITHIN GROUP (ORDER BY UserSignedEULAId)

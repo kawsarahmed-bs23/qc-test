@@ -1,9 +1,11 @@
 // QC-988: the Driver App's Terms of Use and Privacy Policy in the Host's table shape. DRIVERS keeps auth.UserEULADocs (one
 // row per version, the live row only refers to the website) and auth.UserSignedEULAs (UserId is the person's UserUUID as
 // lower-case text, no agreement text for Version 2). The drivers API answers GET /terms and POST /terms/accept; /eula is gone.
+// The app and the Host keep separate acceptances and nothing is copied either way; the invite tick counts for the Host only
+// (QC-1306). DTERMS-06 covers that on the real invite path.
 // Local only. API level as DRIVER_EMAIL against DRIVERS_API_URL; the driver must have no acceptance before the run, and every
-// row a case adds is removed again. The Host-to-DRIVERS events (DriverInviteAccepted with TermsVersion) need a Host that sends
-// them and a way to read the outbound LinkEstablished, which no helper offers; those cases are fixme with the reason.
+// row a case adds is removed again.
+// DTERMS-06 needs APP_ADMIN_* to have accepted the live Host Terms; the Host refuses every other call until then (QC-1282).
 // DTERMS-11 waits for the purge, so run the drivers API with AccountDeletion__PurgeIntervalMinutes=1 (as DEL-08 needs).
 import { test, expect } from '@fixtures/pageFixtures';
 import * as fs from 'fs';
@@ -176,34 +178,6 @@ test.describe('Driver App Terms of Use and Privacy Policy in the Host table shap
     expect(signedTerms(driverId)).toHaveLength(1);
   });
 
-  test('DTERMS-06a DriverInviteAccepted envelope injected with TermsVersion 2.0 and TermsAcceptedAt stores that row and LinkEstablished carries 2.0', async () => {
-    test.fixme(
-      true,
-      'Injecting the envelope is not automatable; the real Host path is DTERMS-06 in the Host to DRIVERS describe below. Original note: only a Host raises DriverInviteAccepted (the Host API is not running and does not send TermsVersion yet), no helper injects the Wolverine envelope into DRIVERS, and none reads the outbound LinkEstablished. Manual: send DriverInviteAccepted for a throwaway UserUUID with TermsVersion 2.0 and TermsAcceptedAt T; expect one auth.UserSignedEULAs row (EULAVersion 2.0, CreatedDate T, UserEULADocText NULL) and LinkEstablished with TermsVersion 2.0 and TermsAcceptedAt T, sent only when the link is new.',
-    );
-  });
-
-  test('DTERMS-07 DriverInviteAccepted with null terms fields stores nothing; LinkEstablished carries the last accepted version or nulls', async () => {
-    test.fixme(
-      true,
-      'Not automatable here, same reason as DTERMS-06. Manual: with TermsVersion and TermsAcceptedAt null, a person whose only acceptance is 1.0 gets no new row and LinkEstablished carries 1.0 and its CreatedDate; a person with none gets nulls.',
-    );
-  });
-
-  test('DTERMS-08 an unknown TermsVersion 9.9 stores nothing and the link is still made', async () => {
-    test.fixme(
-      true,
-      'Not automatable here, same reason as DTERMS-06. Manual: send DriverInviteAccepted with TermsVersion 9.9; expect no auth.UserSignedEULAs row for the person and an active app.DriverHostLinks row.',
-    );
-  });
-
-  test('DTERMS-09 with Terms:RecordHostAcceptance off a Host acceptance is not stored', async () => {
-    test.fixme(
-      true,
-      'Needs a Drivers API restart with Terms__RecordHostAcceptance=false plus a Host event (see DTERMS-06). Manual: restart the API with that setting, send DriverInviteAccepted with TermsVersion 2.0, expect no auth.UserSignedEULAs row but the link made; restart with the setting back on.',
-    );
-  });
-
   test('DTERMS-10 the old app tables are gone; the two auth tables have the Host columns; exactly one doc is live', async () => {
     expect(objectExists('app.DriverEulas')).toBe(false);
     expect(objectExists('app.DriverSignedEulas')).toBe(false);
@@ -239,7 +213,7 @@ test.describe('Driver App Terms of Use and Privacy Policy in the Host table shap
   });
 });
 
-test.describe('Host to DRIVERS Terms path: a new Driver accepts the invite with the Terms tick (QC-988)', { tag: ['@write', '@regression'] }, () => {
+test.describe('The invite Terms tick counts for the Host only: a new Driver accepts the invite with the tick (QC-1306)', { tag: ['@write', '@regression'] }, () => {
   test.describe.configure({ mode: 'serial', timeout: 180_000 });
   test.skip(env.name !== 'local' || !canSeedLocalDb() || !canUseDriversDb() || !canUseIdentityDb(), 'Needs the host, DRIVERS and Identity local databases (local only).');
   test.skip(!env.appApiUrl || !env.driversApiUrl || !env.appAdmin , 'Needs APP_API_URL, DRIVERS_API_URL and APP_ADMIN_*.');
@@ -303,7 +277,7 @@ test.describe('Host to DRIVERS Terms path: a new Driver accepts the invite with 
     }
   });
 
-  test('DTERMS-06 a new Driver accepting with the Terms tick: DRIVERS stores one 2.0 row with no text and the Host stores the version from LinkEstablished', async ({ browser, request }) => {
+  test('DTERMS-06 a new Driver accepting with the Terms tick is linked; the Host stores one 2.0 row, DRIVERS stores none and the app still asks', async ({ browser, request }) => {
     test.setTimeout(540_000);
     const since = MailSink.mark();
     const sent = await invites.sendInvite('manageusers', person.userId);
@@ -322,20 +296,21 @@ test.describe('Host to DRIVERS Terms path: a new Driver accepts the invite with 
     }
     person.sub = DflowData.identityUserUuid(person.email) ?? '';
     expect(person.sub).toMatch(/^[0-9a-f-]{36}$/);
-    const doc = liveTermsDoc();
 
     await expect.poll(() => DflowData.activeLinks(hostUuid, person.sub), { message: 'DRIVERS links the driver', timeout: 90_000, intervals: [1_000, 2_000, 5_000] }).toBe(1);
-    await expect.poll(() => signedTerms(person.sub).length, { message: 'DRIVERS stores the Host acceptance', timeout: 30_000 }).toBe(1);
-    const stored = signedTerms(person.sub);
-    expect(stored).toEqual([expect.objectContaining({ docId: doc.docId, version: '2.0', textIsNull: true })]);
-    expect(Math.abs(Date.now() - new Date(`${stored[0].createdDate}Z`).getTime()), 'CreatedDate is the Host time of the tick').toBeLessThan(15 * 60_000);
-    test.info().annotations.push({ type: 'DRIVERS row', description: JSON.stringify(stored[0]) });
-
     await expect
       .poll(() => fs.readFileSync(env.hostApiLog!, 'utf8').slice(sinceLog).includes(`Drivers linked invite ${mail.link.payload.jti}`), { message: 'the Host log shows LinkEstablished', timeout: 60_000 })
       .toBe(true);
     const hostRows = hostSignedTerms(person.userId);
     test.info().annotations.push({ type: 'Host rows', description: JSON.stringify(hostRows) });
-    expect(hostRows.map((row) => row.version)).toContain('2.0');
+    expect(hostRows, 'the Host stores the invite tick once').toEqual([expect.objectContaining({ version: '2.0', textIsNull: true })]);
+    expect(Math.abs(Date.now() - new Date(`${hostRows[0].createdDate}Z`).getTime()), 'CreatedDate is the Host time of the tick').toBeLessThan(15 * 60_000);
+
+    expect(signedTerms(person.sub), 'DRIVERS stores nothing from the invite').toEqual([]);
+    const grant = await new PasswordGrantApi(request).passwordGrant(person.email, person.password);
+    expect(grant.status, grant.body.error ?? '').toBe(200);
+    const terms = await new DriverTermsApi(request).terms(grant.body.access_token!);
+    expect(terms.status).toBe(200);
+    expect(terms.body.data).toMatchObject({ version: '2.0', accepted: false, acceptedVersion: null });
   });
 });
